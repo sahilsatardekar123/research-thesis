@@ -1,0 +1,181 @@
+I am working on my M.Tech thesis, where I am trying to improve the original **STGFMamba model for traffic forecasting on the PEMS04 dataset**.
+
+I want you to carefully review the work completed so far and suggest what we should do next to improve the model's performance. Please act as a research collaborator, not just a coding assistant. I want technically justified suggestions and a proper experimental strategy.
+
+## 1. Original project
+
+The original model is STGFMamba (Spatio-Temporal Graph Fourier-Enhanced Mamba for Traffic Prediction).
+
+Dataset: PEMS04
+- Number of sensors: 307
+- Input sequence length: 12
+- Prediction sequence length: 12
+- Dataset shape: (16992, 307, 3)
+- Input features: traffic flow, time of day and day of week.
+
+I created a separate working copy named `STGFMamba-v2-dynamic-graph` so that the original repository remains untouched.
+
+## 2. What we implemented
+
+Our proposed modification is called:
+
+**STGFMamba-v2 with Input-Conditioned Dynamic Graph Learning**
+
+In the original STGFMamba, the sensor adjacency graph is generated using adaptive embeddings and is shared across samples.
+
+We introduced a traffic-conditioned dynamic graph generator that uses historical traffic information (input channel 0) along with adaptive embeddings to generate a graph for each sample and timestep.
+
+The graph combination is:
+
+A_final = 0.9 * A_base + 0.1 * A_traffic
+
+Here:
+- A_base is the original adaptive graph.
+- A_traffic is the traffic-conditioned dynamic graph.
+- Alpha is currently fixed at 0.1.
+
+The resulting dynamic adjacency has shape [B, T, N, N], while the original shared adjacency has shape [T, N, N].
+
+We modified GraphPropagate and GCN to support both adjacency formats.
+
+We preserved the original temporal pathway, Fourier processing, graph filtering, graph-aware Mamba and forecasting pipeline as much as possible.
+
+We use only historical input traffic to generate the graph. We do not use future target information.
+
+## 3. Implementation and testing completed
+
+The following tests have passed:
+
+1. Dynamic graph generator synthetic test.
+2. Graph integration test for shared and dynamic adjacency.
+3. Full PEMS04 forward pass.
+4. Training-step test with batch size 2.
+5. Training-step test with batch size 4.
+6. Dynamic graph gradients were verified to be finite.
+
+GPU: NVIDIA RTX 3050 Laptop GPU (4 GB VRAM).
+
+We decided to use batch size 2 because batch size 4 leaves very little GPU memory headroom.
+
+## 4. Training configuration
+
+- Dataset: PEMS04
+- Input steps: 12
+- Output steps: 12
+- Batch size: 2
+- Epochs: 300
+- Early stopping patience: 20
+- Learning rate: 0.001
+- Weight decay: 0.001
+- LR milestones: [20, 40, 60]
+- LR decay rate: 0.5
+- Random seed: 11
+
+The experiment uses a separate result directory and checkpoints.
+
+The best validation checkpoint is:
+
+`dynamic_graph_best.pickle`
+
+## 5. Results obtained so far
+
+We have three experiment results recorded:
+
+| Experiment | Best epoch | Val Loss | Val RMSE | Val MAE | Val MAPE |
+|---|---:|---:|---:|---:|---:|
+| Original reproduction | 68 | 17.73 | 30.54 | 18.40 | 11.71% |
+| Revised-pipeline baseline | 97 | 17.67 | 30.56 | 18.36 | 11.62% |
+| Dynamic Graph | 83 | 17.74 | 30.46 | 18.39 | 11.72% |
+
+These are validation metrics, not final test metrics.
+
+Our dynamic graph has slightly better validation RMSE, but MAE and MAPE are not better than both baselines.
+
+The differences are very small, so we cannot confidently claim that our proposed modification improves the original model.
+
+The paper's reference test metrics we have been discussing are:
+
+- RMSE: 29.50
+- MAE: 18.03
+- MAPE: 11.78%
+
+We still need to verify the actual test-set result of our Dynamic Graph experiment before comparing it with the paper.
+
+## 6. Important questions we need to investigate
+
+I want you to review the current approach critically.
+
+### A. Evaluate our current modification
+
+1. Is our input-conditioned dynamic graph formulation technically meaningful?
+2. Is combining the original adaptive graph and traffic-conditioned graph using fixed alpha = 0.1 a reasonable approach?
+3. Could the dynamic graph be too similar to the original graph, making its contribution negligible?
+4. Are there weaknesses in our graph-generation mechanism?
+5. Is our implementation genuinely adding useful spatial information, or is it mostly reproducing what the original model already learns?
+
+### B. Suggest improvements
+
+Please investigate possible improvements such as:
+
+- Learnable alpha instead of fixed alpha.
+- Adaptive alpha depending on the input.
+- Better traffic-similarity calculations between sensors.
+- Different graph normalization methods.
+- Dynamic graph temperature or scaling.
+- Residual or attention-based graph fusion.
+- Temporal graph learning.
+- Other approaches that could improve traffic forecasting.
+
+Do not assume all these modifications are useful. Explain which ones are worth testing and why.
+
+### C. Experimental strategy
+
+Suggest a controlled experiment plan.
+
+For example:
+- Original baseline.
+- Dynamic graph with alpha = 0.05.
+- Dynamic graph with alpha = 0.10.
+- Dynamic graph with alpha = 0.20.
+- Dynamic graph with alpha = 0.30.
+- Learnable alpha.
+- Any other technically justified variant.
+
+Explain which experiment should be conducted first, what should remain unchanged, and what results would justify proceeding to the next experiment.
+
+### D. Research contribution
+
+My goal is not simply to change a few hyperparameters.
+
+I want a meaningful research contribution that can be explained in my M.Tech thesis.
+
+Please identify:
+1. What is novel or potentially valuable in our current approach?
+2. What is missing?
+3. What additional experiments are required to support the contribution?
+4. What would make this work scientifically convincing?
+
+## 7. What I want from you
+
+Please give me:
+
+1. Your honest assessment of the current implementation.
+2. The most likely reasons why the dynamic graph is not showing a clear improvement.
+3. Your top three recommended next experiments, ranked by priority.
+4. The mathematical formulation of your recommended improvement.
+5. The exact model components that would need modification.
+6. Expected advantages and possible disadvantages.
+7. A step-by-step experimental roadmap.
+
+**Important instructions:**
+
+- Do not modify any code or checkpoints yet.
+- Do not recommend changing multiple components simultaneously.
+- Do not claim that an approach will beat the paper without evidence.
+- Keep the original STGFMamba architecture intact wherever possible.
+- Consider our limited GPU memory (RTX 3050, 4 GB).
+- Distinguish validation metrics from test metrics.
+- First help us establish a fair comparison with the original baseline.
+- If you need source code or logs to make a reliable recommendation, tell me exactly which files you need.
+
+I want you to think deeply about the research direction and recommend the most promising next step, rather than simply suggesting more hyperparameter tuning.
