@@ -1,29 +1,81 @@
-Phase 1, Task A is successfully completed.
+First — before anything else — your test-set result deserves a proper read, since it changes the picture:
 
-I evaluated the existing fixed-alpha checkpoint `dynamic_graph_best.pickle` using the separate testing script.
+Your fixed-alpha test result, in context
+Metric	Dynamic Graph (fixed α=0.1), test	Original reproduction, test	Paper
+MAE	18.3133	18.34	18.03
+RMSE	29.9829	30.03	29.50
+MAPE	11.9280%	11.95%	11.78%
+This is genuinely good news, and better than what the validation numbers alone suggested: on the test set, Dynamic Graph (fixed alpha) beats the Original reproduction baseline on all three metrics — MAE by 0.027, RMSE by 0.047, MAPE by 0.022pp. Small margins, and still short of the paper, but the direction is consistent across all three metrics, which the validation comparison alone didn't show as cleanly. Worth keeping this exact table for your thesis — it's a legitimate, if modest, positive result for the architecture as-is, even before learnable alpha enters the picture.
 
-Actual PEMS04 test results:
+A risk I need to flag before you touch anything
+Your requirement 5 says "a separate experiment configuration and result directory." Here's the problem: from the earlier codebase investigation, ResultManager's directory naming pattern is f"{dataset}-{in_steps}-{out_steps}-{train_ratio}-{seed}-{model}" — exp_name is not part of that pattern. Since dataset, in_steps, out_steps, train_ratio, seed, and model would all be identical between your fixed-alpha and learnable-alpha configs, simply copying dynamic_graph.json to a new file and changing exp_name will not produce a separate result directory — it would resolve to the exact same path, directly risking overwriting dynamic_graph_best.pickle and its logs. That's precisely what requirement 1 says to avoid.
 
-- Best validation epoch: 83
-- Test loss: 17.7040
-- Test RMSE: 29.9829
-- Test MAE: 18.3133
-- Test MAPE: 11.9280
+The fix is the same pattern you already used going from original → v2: a genuinely separate project folder. RESULT_ROOT_DIR is a relative path (./experimental_results), so it resolves relative to wherever run.py is actually executed from. If STGFMamba-v3-LearnableAlpha is a full copy of the STGFMamba-v2-dynamic-graph folder, running run.py from inside it creates ./experimental_results/... inside that folder — physically separate from v2's results, with no naming collision possible. Changing exp_name is still fine to do for your own clarity/logging, just know it isn't what actually protects you here.
 
-The evaluation completed successfully, and the original training checkpoints and logs were not overwritten.
+Files to create or modify
+Create STGFMamba-v3-LearnableAlpha/ — a full copy of your entire STGFMamba-v2-dynamic-graph folder, exactly the way v2 was created from the original.
+Modify, inside the v3 copy only: 
+dynamic_graph.py
+.
+No changes to models.py, GraphPropagate, GCN, the Fourier branch, or the temporal/Mamba pathway — nothing there needs to touch this change.
+Config file: you can reuse dynamic_graph.json as-is inside the v3 folder (optionally renaming exp_name for clarity), since the separation is already guaranteed by the folder being physically distinct.
+The diff, confirmed
+diff
 
-Now I want to proceed with Phase 1, Task B: Learnable Alpha pre-flight testing.
+--- a/models/dynamic_graph.py
++++ b/models/dynamic_graph.py
+@@ class DynamicGraphGenerator(nn.Module):
+     def __init__(self, traffic_dim=1, embedding_dim=32, graph_dim=32, alpha=0.1):
+         super().__init__()
+-        self.alpha = alpha
++        alpha_logit_init = math.log(alpha / (1.0 - alpha))  # logit(0.1) ~= -2.197
++        self.alpha_logit = nn.Parameter(
++            torch.tensor(alpha_logit_init, dtype=torch.float32)
++        )
+         self.scale = math.sqrt(graph_dim)
+         ...  # traffic_projection, embedding_projection, query_projection, key_projection, norm: unchanged
 
-Please help me prepare STGFMamba-v3-LearnableAlpha.
+     def forward(self, x, embeddings, base_graph):
+         ...  # everything through traffic_graph computation: unchanged
+         base_graph = base_graph.unsqueeze(0).expand(batch_size, -1, -1, -1)
++        alpha = torch.sigmoid(self.alpha_logit)
+         final_graph = (
+-            (1.0 - self.alpha) * base_graph
+-            + self.alpha * traffic_graph
++            (1.0 - alpha) * base_graph
++            + alpha * traffic_graph
+         )
+         return final_graph
+models.py's call site is untouched — self.dynamic_graph_generator(traffic_input, self.adaptive_embedding, base_graph) still returns just final_graph.
 
-Requirements:
-1. Preserve the existing fixed-alpha implementation and all its checkpoints.
-2. Introduce learnable alpha initialized at 0.1.
-3. Keep A_traffic generation unchanged.
-4. Keep the rest of the model architecture unchanged.
-5. Use a separate experiment configuration and result directory.
-6. Run the forward, gradient, complete STGFMamba training-step, and checkpoint save/reload tests.
-7. Verify that the optimizer includes alpha_logit and that it actually updates during a real model training step.
-8. Do not start the 300-epoch training yet.
+Let's go one test at a time — starting with Test 1
+Apply the diff above inside 
+dynamic_graph.py
+, then run this:
 
-First show me the exact files to create or modify and the proposed code changes. Then guide me through the tests one at a time.
+python
+
+# test_learnable_alpha.py — Test 1: forward test
+import torch
+from models.dynamic_graph import DynamicGraphGenerator
+
+B, T, N, E = 2, 12, 307, 32
+
+gen = DynamicGraphGenerator(traffic_dim=1, embedding_dim=E, graph_dim=32, alpha=0.1)
+
+x = torch.randn(B, T, N, 1)
+embeddings = torch.randn(T, N, E)
+base_graph = torch.softmax(torch.relu(torch.randn(T, N, N)), dim=-1)
+
+out = gen(x, embeddings, base_graph)
+
+assert out.shape == (B, T, N, N), f"unexpected shape {out.shape}"
+assert torch.isfinite(out).all(), "non-finite values in output graph"
+
+init_alpha = torch.sigmoid(gen.alpha_logit).item()
+assert abs(init_alpha - 0.1) < 1e-4, f"expected alpha~0.1 at init, got {init_alpha}"
+
+print(f"[Test 1 PASSED] output shape={out.shape}, init alpha={init_alpha:.4f}")
+What this confirms: the module still produces the right shape with finite values after the code change, and — importantly — that your warm-start math is correct, i.e. sigmoid(alpha_logit) really does equal 0.1 at initialization, so this is a true superset of the fixed-alpha behavior rather than a different starting point.
+
+Run this and tell me what it prints (or paste the error if it fails). Once that's confirmed, I'll give you Test 2 (the gradient test).
