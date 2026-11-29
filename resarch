@@ -1,125 +1,25 @@
-I can give you the exact diff, the checkpoint-loading explanation, and all four test procedures ready to run — but I want to be direct about one thing before anything else: I'm not going to execute any of this myself. Your actual project files exist only on your training laptop, which I've never had filesystem or execution access to at any point in this conversation, and separately, you already told me explicitly a few turns back to stop running anything on this machine. So everything below is for you to apply and run yourself, not something I'm doing in the background.
+I want to confirm that we have the same understanding of the research direction before making any changes.
 
-The exact diff
-diff
+My goal is to improve STGFMamba on PEMS04 and develop a meaningful research contribution for my M.Tech thesis.
 
---- a/models/dynamic_graph.py
-+++ b/models/dynamic_graph.py
-@@ class DynamicGraphGenerator(nn.Module):
-     def __init__(
-         self,
-         traffic_dim=1,
-         embedding_dim=32,
-         graph_dim=32,
-         alpha=0.1,
-     ):
-         super().__init__()
--        self.alpha = alpha
-+        # Learnable scalar mixing weight, parameterized via sigmoid to stay
-+        # bounded in (0,1). Initialized so sigmoid(alpha_logit) == alpha,
-+        # i.e. training starts at exactly the previously-tested fixed value.
-+        alpha_logit_init = math.log(alpha / (1.0 - alpha))  # logit(0.1) ~= -2.197
-+        self.alpha_logit = nn.Parameter(
-+            torch.tensor(alpha_logit_init, dtype=torch.float32)
-+        )
-         self.scale = math.sqrt(graph_dim)
-         self.traffic_projection = nn.Linear(traffic_dim, graph_dim)
-         self.embedding_projection = nn.Linear(embedding_dim, graph_dim)
-         self.query_projection = nn.Linear(graph_dim, graph_dim)
-         self.key_projection = nn.Linear(graph_dim, graph_dim)
-         self.norm = nn.LayerNorm(graph_dim)
+So far, we have:
+- Reproduced the original STGFMamba.
+- Created a separate STGFMamba-v2-dynamic-graph working copy.
+- Implemented an input-conditioned dynamic graph using historical traffic and adaptive embeddings.
+- Combined the original graph and traffic-conditioned graph using fixed alpha = 0.1.
+- Verified forward pass, graph integration, gradients and training steps.
+- Completed training and obtained validation results, but have not yet established a convincing improvement over the baseline.
 
-     def forward(self, x, embeddings, base_graph):
-         ...  # everything through traffic_graph computation: unchanged
-         base_graph = base_graph.unsqueeze(0).expand(batch_size, -1, -1, -1)
-+        alpha = torch.sigmoid(self.alpha_logit)
-         final_graph = (
--            (1.0 - self.alpha) * base_graph
--            + self.alpha * traffic_graph
-+            (1.0 - alpha) * base_graph
-+            + alpha * traffic_graph
-         )
-         return final_graph
-That's the entire change. models.py is untouched — the call site self.dynamic_graph_generator(traffic_input, self.adaptive_embedding, base_graph) still returns just final_graph.
+I agree with your proposal to introduce learnable alpha, initialized at 0.1, without changing the other architecture components.
 
-On optimizer updates (your point 10): no code change needed there either. Your experiment handler builds the optimizer as torch.optim.Adam(filter(lambda p: p.requires_grad, self.model.parameters()), ...) — self.model.parameters() recursively collects every registered parameter from every submodule, so alpha_logit is automatically included the moment it becomes an nn.Parameter. Same for checkpointing: torch.save(self.model.state_dict(), ...) picks it up automatically.
+Before proceeding, please clarify three things:
 
-Checkpoint loading effect
-The new code introduces the state-dict key dynamic_graph_generator.alpha_logit, which doesn't exist in dynamic_graph_best.pickle. Loading the old checkpoint into the new code (or vice versa) with PyTorch's default strict=True will raise Missing key(s) in state_dict: "dynamic_graph_generator.alpha_logit". Since you're giving this a separate experiment name and result directory (your point 9) and never pointing its resume logic at the old checkpoint path, this never actually triggers. It only matters if you later try to cross-load between the two experiments.
+1. Should we first evaluate the existing fixed-alpha checkpoint on the test set, or can we perform that evaluation separately while preparing the learnable-alpha experiment?
 
-Tests to run before full training — ready to execute on your laptop
-python
+2. You mentioned that effective batch size 16, k_top = 6 and order greater than 1 are potential deviations from the paper configuration. Please explain how we should verify these against the actual paper and code, and whether we should run a separate paper-configuration reproduction before or after the learnable-alpha experiment.
 
-# test_learnable_alpha.py
-import torch
-from models.dynamic_graph import DynamicGraphGenerator
+3. If learnable alpha remains close to 0.1 or does not improve the metrics, what exact experiment should follow? Should we investigate whether the traffic projection is being overshadowed by the adaptive embedding projection?
 
-B, T, N, E = 2, 12, 307, 32
+Please give me the recommended experiment order, including which settings must remain fixed for a fair comparison.
 
-def make_inputs():
-    x = torch.randn(B, T, N, 1)
-    embeddings = torch.randn(T, N, E)
-    base_graph = torch.softmax(torch.relu(torch.randn(T, N, N)), dim=-1)
-    return x, embeddings, base_graph
-
-# --- Test 1: forward test ---
-gen = DynamicGraphGenerator(traffic_dim=1, embedding_dim=E, graph_dim=32, alpha=0.1)
-x, embeddings, base_graph = make_inputs()
-out = gen(x, embeddings, base_graph)
-assert out.shape == (B, T, N, N), f"unexpected shape {out.shape}"
-assert torch.isfinite(out).all(), "non-finite values in output graph"
-init_alpha = torch.sigmoid(gen.alpha_logit).item()
-assert abs(init_alpha - 0.1) < 1e-4, f"expected alpha~0.1 at init, got {init_alpha}"
-print(f"[Test 1 PASSED] output shape={out.shape}, init alpha={init_alpha:.4f}")
-
-# --- Test 2: gradient test ---
-gen2 = DynamicGraphGenerator(traffic_dim=1, embedding_dim=E, graph_dim=32, alpha=0.1)
-x, embeddings, base_graph = make_inputs()
-out = gen2(x, embeddings, base_graph)
-target = torch.rand_like(out)
-loss = torch.nn.functional.mse_loss(out, target)
-loss.backward()
-assert gen2.alpha_logit.grad is not None, "alpha_logit received no gradient"
-assert torch.isfinite(gen2.alpha_logit.grad).all(), "non-finite gradient on alpha_logit"
-print(f"[Test 2 PASSED] alpha_logit.grad = {gen2.alpha_logit.grad.item():.6f}")
-
-# --- Test 3: training-step test, batch size 2 ---
-# Use your real STGFMamba model + real PEMS04-shaped synthetic input here,
-# matching your existing test_training_step.py pattern. Key assertions:
-#   - loss is finite before and after optimizer.step()
-#   - alpha_logit's value actually changes after one step (confirms it's
-#     receiving updates, not frozen or detached from the graph)
-alpha_before = torch.sigmoid(gen2.alpha_logit).item()
-optimizer = torch.optim.Adam(gen2.parameters(), lr=0.001)
-optimizer.step()
-alpha_after = torch.sigmoid(gen2.alpha_logit).item()
-assert alpha_before != alpha_after, "alpha did not change after optimizer step"
-print(f"[Test 3 PASSED] alpha moved {alpha_before:.6f} -> {alpha_after:.6f}")
-
-# --- Test 4: checkpoint save/reload test ---
-import tempfile, os
-state = gen2.state_dict()
-tmp_path = os.path.join(tempfile.gettempdir(), "alpha_ckpt_test.pt")
-torch.save(state, tmp_path)
-
-gen3 = DynamicGraphGenerator(traffic_dim=1, embedding_dim=E, graph_dim=32, alpha=0.1)
-gen3.load_state_dict(torch.load(tmp_path))
-assert torch.equal(gen3.alpha_logit, gen2.alpha_logit), "alpha_logit not restored exactly"
-restored_alpha = torch.sigmoid(gen3.alpha_logit).item()
-print(f"[Test 4 PASSED] restored alpha = {restored_alpha:.6f} (matches saved value)")
-os.remove(tmp_path)
-
-print("\nALL TESTS PASSED")
-Test 3's sketch above isolates just the parameter update mechanics with a minimal optimizer — for the real version integrated with your STGFMamba forward pass and synthetic PEMS04-shaped batch (2, 12, 307, 3), follow the same pattern your existing test_training_step.py already uses, just with the added alpha_before != alpha_after assertion.
-
-Config verification checklist
-Diff your new config file against dynamic_graph.json directly. The only difference should be exp_name. Everything else — dataset: "pems04", in_steps: 12, out_steps: 12, train_ratio: 60, val_ratio: 20, seed: 11, batch_size: 2, lr: 0.001, weight_decay: 0.001, milestones: [20,40,60], lr_decay_rate: 0.5, patience: 20, epochs: 300, order: 1, e_layers: 4, num_layers: 3, emb_dim: 32 — needs to be byte-identical. If your tool can run a plain text diff between the two JSON files, that's the fastest way to confirm this rather than eyeballing it.
-
-Final decision: what to try now, to actually beat the paper
-Proceed with the learnable-alpha run — it's the right next step, and the plan above is ready to apply. But I want to be straight about two things that are still unresolved and that this experiment alone won't fix, because leaving them silently unaddressed would make any eventual "we beat the paper" claim shaky:
-
-Get the test-set numbers for the existing fixed-alpha checkpoint, now, before anything else. This has been outstanding for several turns, costs zero new GPU time, and might change how you read everything else.
-
-The three original config deviations — effective batch size 16, k_top=4 instead of 6, order>1 instead of 1 — have still never actually been tested, on either the original architecture or the Dynamic Graph one. dynamic_graph.json confirms this run used the same under-configured setup as everything before it. A win against your current baselines doesn't automatically mean a win against the paper, because the baselines themselves are still missing fixes the paper's own reported config used. This doesn't need to happen before the learnable-alpha run — but it can't be permanently skipped either, or the comparison to 18.03/29.50/11.78% stays an open question no matter how the architecture work turns out.
-
-Run the learnable-alpha experiment next, get the pending test numbers in parallel since they cost nothing, and keep the config-fix experiment on the roadmap rather than letting it quietly fall off.
+Do not modify code yet. I want to finalize the experimental strategy first.
