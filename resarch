@@ -1,25 +1,28 @@
-I want to confirm that we have the same understanding of the research direction before making any changes.
+No code changes here — this is pure strategy, answering your three questions directly, then laying out the full order.
 
-My goal is to improve STGFMamba on PEMS04 and develop a meaningful research contribution for my M.Tech thesis.
+1. Test-set evaluation of the existing fixed-alpha checkpoint: parallel, not sequential-blocking
+These two tasks don't actually compete for the same resource. Evaluating dynamic_graph_best.pickle on the test set costs no new training — it's a single inference pass over the test loader using an already-trained checkpoint, probably minutes, not hours. Preparing the learnable-alpha code change and running the four pre-flight smoke tests from last turn is also cheap — tiny synthetic tensors, no real training. Neither blocks the other, so do both now, in whatever order is convenient.
 
-So far, we have:
-- Reproduced the original STGFMamba.
-- Created a separate STGFMamba-v2-dynamic-graph working copy.
-- Implemented an input-conditioned dynamic graph using historical traffic and adaptive embeddings.
-- Combined the original graph and traffic-conditioned graph using fixed alpha = 0.1.
-- Verified forward pass, graph integration, gradients and training steps.
-- Completed training and obtained validation results, but have not yet established a convincing improvement over the baseline.
+The one place I'd actually want the fixed-alpha test number before committing GPU time: before starting the full learnable-alpha training run (the expensive part). It's free information that could change how you read everything — if the fixed-alpha test result already looks meaningfully different from its own validation numbers, that's worth knowing before you invest hours training the next variant.
 
-I agree with your proposal to introduce learnable alpha, initialized at 0.1, without changing the other architecture components.
+2. Verifying batch=16 / k_top / order against the paper — and these actually split into two different situations
+batch_size=16: this doesn't need further verification — it's already directly stated in the paper, Section 5.1: "We used the Adam optimizer with an initial learning rate of 0.001 and a batch size of 16." Plain text, confirmed, nothing more to check here.
+k_top=4: also already directly stated — not in Section 5.1's summary paragraph, but in Section 5.5: "Therefore, in our experiments, we set K = 4 to achieve optimal performance." Confirmed, same way.
+order/m: this one genuinely cannot be verified further. I already ran a dedicated investigation into this a while back — checked the paper's full text (Section 4.2 describes "m graph convolution operations" but never gives a numeric value anywhere), the GitHub repo's commit history (three commits, all "initial commit," no tuning history), and the Issues tab (empty). There's no hidden place to look — the paper simply never reports this number. This isn't a research task to pursue further; it's an acknowledged gap you document honestly in the thesis, pick a reasonable value (e.g. 2), and move on.
+Should the paper-config reproduction run before or after learnable-alpha? Neither — they should run as two independent, parallel threads, not a sequential dependency, and here's the reasoning: if you changed the config and added learnable alpha in the same run, you'd have no way to tell which change caused any difference — exactly the "don't change multiple components simultaneously" principle you set early on. So the learnable-alpha run should stay on the exact same config as the existing fixed-alpha Dynamic Graph run (same batch_size=2, no accumulation, order=1, k_top=6 — yes, keep the "wrong" values constant here, because what matters for this comparison is isolating the alpha mechanism, not fixing the config). The paper-config reproduction is a separate experiment on the original, non-Dynamic-Graph architecture, and given what you told me a while back about having occasional college GPU access — this is exactly the experiment to send there. It can genuinely run in parallel with the learnable-alpha run on your laptop, using a true batch_size=16 directly (no accumulation approximation needed if the college GPU has the VRAM).
 
-Before proceeding, please clarify three things:
+3. If alpha stays near 0.1 or doesn't improve — yes, exactly the diagnostic you named
+That's precisely the risk I flagged last turn: traffic_features + embedding_features gives both terms equal, unweighted standing, and embedding_features derives from the same adaptive embedding that already builds A_base. If alpha doesn't move, the next step is not a bigger architecture change — it's confirming or ruling out that specific mechanism, cheaply, in this order:
 
-1. Should we first evaluate the existing fixed-alpha checkpoint on the test set, or can we perform that evaluation separately while preparing the learnable-alpha experiment?
-
-2. You mentioned that effective batch size 16, k_top = 6 and order greater than 1 are potential deviations from the paper configuration. Please explain how we should verify these against the actual paper and code, and whether we should run a separate paper-configuration reproduction before or after the learnable-alpha experiment.
-
-3. If learnable alpha remains close to 0.1 or does not improve the metrics, what exact experiment should follow? Should we investigate whether the traffic projection is being overshadowed by the adaptive embedding projection?
-
-Please give me the recommended experiment order, including which settings must remain fixed for a fair comparison.
-
-Do not modify code yet. I want to finalize the experimental strategy first.
+Magnitude check (free, no retraining): on the trained checkpoint, compute and compare the L2 norm of traffic_features vs. embedding_features across a batch of real validation data. If embedding_features dominates, that's direct evidence.
+Zero-out ablation (cheap, evaluation-only): force traffic_projection's output to zero and see how much final_graph/validation metrics actually change. If removing the traffic signal barely matters, it confirms it wasn't contributing much.
+Only if 1-2 confirm the problem: introduce a second, separate learnable weighting specifically between traffic_features and embedding_features (not just the outer alpha) — e.g. a learnable β such that the sum becomes β·traffic_features + (1-β)·embedding_features. This is a distinct, follow-up architecture change, not something to bundle into the current learnable-alpha experiment.
+Recommended order, with what stays fixed
+Step	What	Where	Must stay identical to the comparison baseline
+0	Test-set eval of existing fixed-alpha checkpoint	Laptop, instant	—
+0	Learnable-alpha pre-flight tests (forward/gradient/step/checkpoint)	Laptop, instant	—
+1a	Learnable-alpha full training run	Laptop	dataset=pems04, seed=11, train_ratio=60, val_ratio=20, in_steps=out_steps=12, batch_size=2 (no accumulation), lr=0.001, weight_decay=0.001, milestones=[20,40,60], lr_decay_rate=0.5, patience=20, order=1, e_layers=4, num_layers=3, emb_dim=32, k_top=6 — all identical to the existing fixed-alpha run; only the alpha mechanism differs
+1b	Paper-config reproduction (original architecture, no Dynamic Graph)	College GPU, can run in parallel with 1a	seed=11, same split, T=T'=12; fixes applied: real batch_size=16, k_top=4, order=2 (documented as a judgment call)
+2	Branch on 1a's result: if alpha moved and metrics improved → multi-seed validation. If alpha stayed near 0.1 → run the three diagnostics from Q3 above	Laptop	depends on outcome
+3	Final combined run: whichever alpha mechanism won in step 1a/2, applied on top of the corrected config from 1b	Whichever GPU is available	This is the only number that's actually directly comparable to the paper's 18.03/29.50/11.78
+The reason step 3 exists at all: right now, even a win in step 1a only tells you "learnable alpha beats fixed alpha, on a config that still doesn't match the paper." Closing that loop — merging the winning mechanism with the corrected config — is what eventually produces a claim you can defend without a reviewer immediately asking "but did you fix the batch size and K first?"
