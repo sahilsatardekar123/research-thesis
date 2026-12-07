@@ -1,99 +1,649 @@
-My recommendation: don’t spend your next full training run tuning alpha. First verify one tensor-axis issue in the spatial Transformer. If your training copy matches the models.py you pasted, make that one correction and train the fixed-alpha v2 model again. This is a stronger next experiment because it addresses a specific mismatch between the paper and the implementation, and you can verify the mechanism before spending another day on the RTX 3050.
+# STGFMamba Research Project – Complete Context and Development Instructions
 
-What your results actually say
-PEMS04 validation	Best epoch	MAE ↓	RMSE ↓	MAPE ↓
-v2, fixed α = 0.1	83	18.39	30.46	11.72%
-v3, learnable α, best through epoch 51	43	18.57	30.66	11.83%
-v3 minus v2		+0.18	+0.20	+0.11 percentage points
-v3 is behind on all three validation metrics so far. It has not exhausted patience (8/20), its best epoch is earlier than v2’s, and the excerpt contains neither a learned alpha value nor a test result. So this is not proof that learnable alpha failed, but it is also not a reason to invest in a more elaborate gate. If v3 is paused, preserve its best and latest checkpoints rather than restarting it. At the logged mean of 6,425 seconds per epoch, even 12 more epochs would cost roughly 22 hours including validation.
+## 1. Project Overview
 
-The higher-value finding: the “spatial” Transformer is attending along the wrong axis
-I need to correct an important point from my earlier analysis: I previously described the Transformer in your pasted code as attending across 307 sensors. That was incorrect. These two lines must be read together:
+I am working on my M.Tech thesis research involving traffic forecasting using the STGFMamba model.
 
-python
+The research is based on the paper:
 
-# STGFMamba.__init__
-nn.TransformerEncoderLayer(
-    emb_scan_dim, nhead=4, dim_feedforward=ff_dim, dropout=dropout
+**"STGFMamba: Spatio-temporal Graph Fourier-enhanced Mamba for Traffic Prediction"**
+
+Published in Information Sciences, Volume 752 (2026), Article 123601.
+
+The primary dataset used in my experiments is **PEMS04**.
+
+My objective is to reproduce the original STGFMamba model, develop dynamic graph-based improvements, investigate learnable graph fusion, and compare all approaches fairly using consistent experimental settings.
+
+I need you to act as a research-oriented ML engineer and code reviewer. Understand the existing implementation, preserve experiment reproducibility, identify implementation problems, and help me conduct scientifically valid experiments.
+
+---
+
+## 2. Development Environment
+
+Operating system: Windows 11  
+IDE: Visual Studio Code  
+Terminal: PowerShell  
+Python version: 3.11.9  
+PyTorch version: 2.1.0+cu118  
+GPU: NVIDIA GeForce RTX 3050 Laptop GPU  
+GPU memory: 4 GB  
+CUDA availability: True
+
+Always use this Python interpreter:
+
+`C:\Users\sahil\OneDrive\Desktop\thesis work\STGFMamba-main\.venv\Scripts\python.exe`
+
+Do not accidentally use the system Python 3.14 environment.
+
+### Project directories
+
+Original STGFMamba:
+
+`C:\Users\sahil\OneDrive\Desktop\thesis work\STGFMamba-main`
+
+Version 2 – Fixed-alpha Dynamic Graph:
+
+`C:\Users\sahil\OneDrive\Desktop\thesis work\STGFMamba-v2-dynamic-graph`
+
+Version 3 – Learnable-alpha Dynamic Graph:
+
+`C:\Users\sahil\OneDrive\Desktop\thesis work\STGFMamba-v3-LearnableAlpha`
+
+These are separate experiment directories. Do not overwrite one experiment with another.
+
+---
+
+## 3. Dataset and Forecasting Configuration
+
+Dataset: PEMS04
+
+Dataset characteristics:
+- 307 traffic sensors/nodes.
+- 16,992 time steps.
+- 5-minute sampling intervals.
+- Three input features per sensor.
+- Traffic forecasting task.
+
+Dataset array shape:
+
+`(16992, 307, 3)`
+
+Input sequence length: 12  
+Prediction horizon: 12
+
+Expected model input:
+
+`[B, 12, 307, 3]`
+
+Expected model output:
+
+`[B, 12, 307, 1]`
+
+Current data-loader split:
+
+| Dataset | Number of samples |
+|---|---:|
+| Training | 10,181 |
+| Validation | 3,394 |
+| Testing | 3,394 |
+
+The current experimental configuration uses a 60:20:20 split and seed 11.
+
+### Main hyperparameters
+
+| Parameter | Value |
+|---|---:|
+| Embedding dimension | 32 |
+| Feed-forward dimension | 256 |
+| Number of layers | 3 |
+| Dropout | 0.1 |
+| Encoder layers (`e_layers`) | 4 |
+| Graph order | 1 |
+| Input steps | 12 |
+| Output steps | 12 |
+| Batch size | 2 |
+| Learning rate | 0.001 |
+| Weight decay | 0.001 |
+| Epochs | 300 |
+| Early-stopping patience | 20 |
+| LR decay rate | 0.5 |
+| LR milestones | 20, 40, 60 |
+
+Be aware that these are the current experiment settings, not necessarily an exact reproduction of every setting from the paper.
+
+---
+
+## 4. Original Research Paper Configuration
+
+According to the paper:
+
+- Dataset split: 6:2:2.
+- Optimizer: Adam.
+- Learning rate: 0.001.
+- Batch size: 16.
+- Embedding dimensions: 32.
+- GFMamba blocks: 4.
+- Spatial Transformer layers: 3.
+- Input and output lengths: 12.
+- Early-stopping patience: 20.
+- Experiments were performed using an NVIDIA RTX 4090.
+
+Reported PEMS04 results for STGFMamba:
+
+| Metric | Paper result |
+|---|---:|
+| MAE | 18.03 |
+| RMSE | 29.50 |
+| MAPE | 11.78% |
+
+The paper's ablation without the spatial Transformer reports:
+
+| Metric | Result |
+|---|---:|
+| MAE | 18.64 |
+| RMSE | 30.46 |
+| MAPE | 12.24% |
+
+Important: Do not claim that my experiments exactly reproduce the paper. Hardware, batch size, data split and potentially other implementation details differ.
+
+---
+
+## 5. Three Model Versions
+
+I currently have three model versions.
+
+### Version 1 – Original STGFMamba
+
+This is my baseline implementation based on the original research paper.
+
+It includes:
+- Adaptive graph learning.
+- Graph Fourier-related operations.
+- GFMamba components.
+- Spatial Transformer components.
+- Traffic forecasting for 12 future time steps.
+
+The purpose is to establish a baseline for comparison.
+
+### Version 2 – Fixed-alpha Dynamic Graph
+
+Project directory:
+
+`STGFMamba-v2-dynamic-graph`
+
+I extended the original architecture with an additional traffic-conditioned dynamic graph.
+
+The dynamic graph implementation is in:
+
+`models/dynamic_graph.py`
+
+The main idea is to combine traffic information and learned sensor embeddings to construct a dynamic adjacency matrix.
+
+Conceptually, the implementation performs the following:
+
+1. Extract traffic features from the input using a linear projection.
+2. Project adaptive sensor embeddings.
+3. Combine both representations.
+4. Apply GELU and LayerNorm.
+5. Generate query and key representations.
+6. Calculate sensor-to-sensor similarity.
+7. Apply ReLU and softmax to produce a traffic-conditioned adjacency matrix.
+8. Fuse this graph with the base adaptive graph.
+
+The fixed fusion equation is:
+
+`A_final = 0.9 * A_base + 0.1 * A_traffic`
+
+Here:
+- `A_base` is the original adaptive graph.
+- `A_traffic` is the additional traffic-conditioned graph.
+- Alpha is fixed at 0.1.
+
+Graph propagation was modified to support dynamic adjacency matrices with shape:
+
+`[B, T, N, N]`
+
+The rest of the original architecture was intended to remain unchanged.
+
+### Version 3 – Learnable-alpha Dynamic Graph
+
+Project directory:
+
+`STGFMamba-v3-LearnableAlpha`
+
+This version builds on Version 2.
+
+Instead of using a fixed alpha, I introduced a trainable scalar parameter:
+
+`alpha_logit`
+
+The fusion coefficient is calculated as:
+
+`alpha = sigmoid(alpha_logit)`
+
+The initialization is:
+
+`alpha = 0.1`
+
+The fusion equation is:
+
+`A_final = (1 - alpha) * A_base + alpha * A_traffic`
+
+Only one additional trainable parameter is introduced compared with Version 2.
+
+The purpose is to allow the model to learn how much it should depend on the traffic-conditioned dynamic graph.
+
+---
+
+## 6. Experimental Results So Far
+
+### Original STGFMamba – Completed Baseline
+
+One earlier completed baseline experiment produced:
+
+| Metric | Test result |
+|---|---:|
+| RMSE | 30.03 |
+| MAE | 18.34 |
+| MAPE | 11.95% |
+
+Earlier validation results included:
+- Best validation epoch: 68.
+- Validation RMSE: 30.54.
+- Validation MAE: 18.40.
+- Validation MAPE: 11.71%.
+
+There was also another incomplete baseline rerun in November. Do not mix its intermediate validation results with the completed baseline results.
+
+### Version 2 – Fixed-alpha Dynamic Graph – Completed
+
+Best validation epoch: 83.
+
+Best validation metrics:
+
+| Metric | Value |
+|---|---:|
+| RMSE | 30.46 |
+| MAE | 18.39 |
+| MAPE | 11.72% |
+
+Early stopping occurred at epoch 103.
+
+Final test evaluation after restoring the best checkpoint:
+
+| Metric | Original baseline | Version 2 |
+|---|---:|---:|
+| RMSE | 30.03 | 29.9829 |
+| MAE | 18.34 | 18.3133 |
+| MAPE | 11.95% | 11.9280% |
+
+Version 2 shows a small improvement compared with the previously completed baseline.
+
+Do not overstate this improvement. It is relatively small and must be reassessed after correcting the Transformer issue described later.
+
+Maximum GPU memory recorded for Version 2 was approximately 1.89 GiB.
+
+### Version 3 – Learnable Alpha – In Progress
+
+The initial run failed before completing the first epoch.
+
+I subsequently restarted and resumed training successfully.
+
+By the latest logs I provided:
+- Epoch 50 had completed.
+- Epoch 51 was approximately 98% complete.
+- Best validation epoch was 43.
+- Best validation loss: 17.88.
+- Best validation RMSE: 30.66.
+- Best validation MAE: 18.57.
+- Best validation MAPE: 11.83%.
+- Maximum GPU memory was approximately 2.10 GiB.
+
+At epoch 50, validation metrics were:
+
+| Metric | Value |
+|---|---:|
+| RMSE | 31.31 |
+| MAE | 19.13 |
+| MAPE | 12.18% |
+
+The training run had not yet completed early stopping.
+
+There is no confirmed final Version 3 test result or final learned alpha value in the information currently available.
+
+Do not invent these results or assume that Version 3 has failed.
+
+---
+
+## 7. Model Complexity Results
+
+Previously measured parameter counts:
+
+| Model | Parameters |
+|---|---:|
+| Original | 939,381 |
+| Version 2 | 942,677 |
+| Version 3 | 942,678 |
+
+Profiler-reported computational values:
+
+| Model | Reported GFLOPs |
+|---|---:|
+| Original | 8.910628 |
+| Version 2 | 9.009393 |
+| Version 3 | 9.007131 |
+
+These were measured using:
+- Input shape `[1, 12, 307, 3]`.
+- Batch size 1.
+- CUDA.
+- PyTorch profiler with `with_flops=True`.
+
+Important limitations:
+- Some operations, including FFT and selective-scan-related operations, might not be fully counted by the profiler.
+- These values are profiler-reported estimates, not guaranteed complete model FLOPs.
+- The paper does not provide a directly comparable numerical total GFLOPs value.
+
+Do not present these numbers as an exact comparison against the paper.
+
+---
+
+## 8. CRITICAL DISCOVERY: Transformer Batch-Dimension Issue
+
+This is the most important issue discovered during the latest code review.
+
+In the previous implementation, the Transformer was constructed approximately as follows:
+
+```python
+self.transformer_encoder = nn.TransformerEncoder(
+    nn.TransformerEncoderLayer(
+        emb_scan_dim,
+        nhead=4,
+        dim_feedforward=ff_dim,
+        dropout=dropout
+    ),
+    num_layers
+)
+```
+
+The problem is that PyTorch defaults to:
+
+`batch_first=False`
+
+However, the model forward pass reshapes the tensor into:
+
+```python
+out_emb = out_emb.reshape(
+    batch_size * num_steps,
+    num_nodes,
+    -1
 )
 
-# STGFMamba.forward
-out_emb = out_emb.reshape(batch_size * num_steps, num_nodes, -1)
 out_emb = self.transformer_encoder(out_emb)
-The layer defaults to batch_first=False, meaning it interprets its input as [sequence, batch, features]. Your reshape supplies [B*T, N, D]. On PEMS04 with batch size 2, that is [24, 307, 128].
+```
 
-What attention mixes	What stays independent at this layer
-As pasted	24 positions: 12 times from each of two separate forecast samples	307 sensors
-As intended in paper §4.4	307 sensors at one time in one sample	24 sample–time pairs
-This is more important than whether alpha learns 0.08 or 0.15. In the pasted implementation, a forecast for sample A can depend on which unrelated sample B happens to share its inference batch. If the evaluation loader pairs consecutive overlapping windows, the second window can even contain an observation later than the first forecast’s cutoff. That is a potential evaluation leak, not a claim about the paper’s unpublished training run. It also means that correcting the axis is not guaranteed to lower the reported error: it removes an unintended source of information while enabling the intended sensor-to-sensor attention.
+The input shape is:
 
-This is worth prioritizing because the paper’s Table 3 reports PEMS04 MAE 18.03 with the spatial Transformer and 18.64 without it. That 0.61 is a removal ablation, not the gain you should expect from the fix. It does establish that the paper regards this stage as consequential enough to verify before refining the graph gate.
+`[B*T, N, D]`
 
-The exact experiment I would run
-1. First, do a validation-only batch-partner check on the existing v2 checkpoint. On the training laptop, put the model in eval() mode and select three distinct validation windows, A, B and C. Predict batches [A, B] and [A, C], keeping A in the same slot. Compare only A’s predictions: record their mean and maximum absolute difference. Repeat across several choices of partners. This takes forward passes, not epochs. Also confirm that the actual loaded attention layer has self_attn.batch_first == False. If your training copy already uses True or transposes before the call, do not apply the fix blindly.
+Without `batch_first=True`, PyTorch interprets this as:
 
-2. If confirmed, make exactly one architecture change in a new experiment copy. In 
-models.py
-, class STGFMamba, method __init__, set:
+`[sequence_length, batch_size, embedding_dimension]`
 
-python
+This means the Transformer was interpreting:
+- `B*T` as sequence length.
+- `N` as batch size.
 
-nn.TransformerEncoderLayer(
-    emb_scan_dim,
-    nhead=4,
-    dim_feedforward=ff_dim,
-    dropout=dropout,
-    batch_first=True,
+As a consequence, attention was being applied across flattened sample-time positions instead of across sensors.
+
+This creates unintended dependencies between samples that belong to the same batch.
+
+The intended spatial attention behavior requires:
+- `B*T` as batch size.
+- `N` as sequence length.
+- `D` as embedding dimension.
+
+### Diagnostic that confirmed the issue
+
+I created a script:
+
+`check_transformer_batch_dependence.py`
+
+The diagnostic compares the output for one anchor sample while changing its batch partner.
+
+Original implementation (`batch_first=False`):
+
+| Anchor | Changed-partner mean difference | Changed-partner max difference |
+|---|---:|---:|
+| 0 | 2.1879341602 | 22.9793701172 |
+| 100 | 2.6865897179 | 60.7263793945 |
+| 1000 | 1.3613363504 | 13.3018798828 |
+
+Same-batch repeat differences were zero, as expected.
+
+This demonstrated that changing another sample in the batch changed the anchor output.
+
+### Corrected diagnostic
+
+I then temporarily changed the attention layer setting at runtime:
+
+```python
+for layer in model.transformer_encoder.layers:
+    layer.self_attn.batch_first = True
+```
+
+The corrected diagnostic produced:
+
+| Anchor | Changed-partner mean difference | Changed-partner max difference |
+|---|---:|---:|
+| 0 | 0.0000000000 | 0.0000000000 |
+| 100 | 0.0000000000 | 0.0000000000 |
+| 1000 | 0.0000000000 | 0.0000000000 |
+
+Same-batch repeat differences also remained zero.
+
+The diagnostic confirmed that the outputs were independent of the other batch partners in all three tested cases.
+
+No model weights were modified during the diagnostic.
+
+### Required permanent correction
+
+The correct implementation should set `batch_first=True` directly when constructing the Transformer layer:
+
+```python
+self.transformer_encoder = nn.TransformerEncoder(
+    nn.TransformerEncoderLayer(
+        emb_scan_dim,
+        nhead=4,
+        dim_feedforward=ff_dim,
+        dropout=dropout,
+        batch_first=True
+    ),
+    num_layers
 )
-Keep the existing [B*T, N, D] reshape. Now N is the attention sequence. Repeat the partner check: A’s predictions should now agree up to floating-point tolerance, assuming no other layer mixes batch samples. No parameters are added. Attention over 307 sensors does cost more than attention over 24 positions, so check peak memory and time for one full batch-2 training step before committing to the laptop run. If it does not fit comfortably, this is the experiment I would move to the college GPU.
+```
 
-3. Train v2-fixed-alpha-spatial-axis from scratch, not from the old weights. Use fixed α=0.1, seed 11, and the same actual optimizer-step cadence, split, scaler, windows, loss, scheduler, and checkpoint-selection rule as your completed v2 run. Keep order, k_top, and batch size unchanged. Use a fresh result directory. The existing fixed-alpha test result is your practical reference; use validation for decisions and evaluate the selected checkpoint on test once.
+Keep the reshape and view operations consistent with `[B*T, N, D]`.
 
-4. If promising, run the decisive thesis control: original STGFMamba with the same corrected attention axis, but without your traffic-conditioned graph. This separates two claims that a reviewer will otherwise challenge: “we corrected spatial attention” versus “our dynamic graph adds predictive value.” Compare those two corrected models under matched seeds. A correction alone is valuable engineering; an additional reproducible gain from your graph is the research contribution.
+Do not use a runtime attribute mutation as the permanent fix.
 
-Your fixed-alpha test result is 18.3133 MAE / 29.9829 RMSE / 11.9280% MAPE. To beat Table 2 on all three, you still need reductions greater than 0.2833 MAE, 0.4829 RMSE, and 0.1480 percentage points MAPE. No available result guarantees those gains. The best next move is the batch-partner check, not another 50-epoch bet: it can tell you in minutes whether the model you are trying to improve is actually performing spatial attention at all.
+The correction should be applied consistently to all three model variants so the experiments remain comparable.
 
+The change should be verified in the actual model source and in a freshly instantiated model.
 
-Thought complete
-**Planning a concise next step** I’m checking whether the previous answer already covers the main request, so I don’t want to repeat it unnecessarily. A useful addition would be a small, immediate validation procedure that assumes the training laptop and evaluator already exist. I’m focusing on paired comparisons such as A–B–A–C, repeated under controlled seeds and windows, while recording variability. I’ll verify tensor layout and standardized units, invert scaling consistently when comparing outputs, and avoid implying that leakage has been measured without evidence. If retraining is needed, I’ll specify training from scratch.**Preparing validation examples** I’m suggesting a path rather than creating files automatically. I’m assuming the checkpoint matches the expected version and that the validation dataset is already available through its loader, with a small batch size. I’ll select distinct examples by index, place them on the model’s device, and print precise outputs without premature rounding. Reporting repeated comparisons in consistent units should make discrepancies visible and reproducible. I’ll treat compatibility loading only as a structural diagnostic, not proof that the underlying issue is absent.
-The next step is a validation-only batch-partner check on your existing v2 fixed-alpha checkpoint. You do not need to retrain or modify the architecture to do it.
+---
 
-On your training laptop, reuse the evaluator that successfully loaded dynamic_graph_best.pickle. After it restores the v2 model, use the validation dataset instead of calling the test-set evaluation. The snippet below assumes model is the restored model and data is your DataHandler. It does not write files or update weights.
+## 9. Important Research Implications
 
-python
+The Transformer issue means the earlier experiments were performed using an unintended attention interpretation.
 
-import torch
+Therefore:
+- Previous results must be preserved as pre-correction results.
+- Do not delete old checkpoints or logs.
+- Do not treat old model results as final corrected results.
+- Do not claim that the dynamic graph improvement is conclusively established.
+- Do not use old checkpoints to represent newly corrected training results.
+- Retrain from scratch after applying the correction.
 
-model.eval()
-device = next(model.parameters()).device
-val = data.val_loader.dataset
-attention = model.transformer_encoder.layers[0].self_attn
-print("Transformer batch_first:", attention.batch_first)
+Changing `batch_first` changes the model's computational behavior, even though the Transformer parameter shapes remain compatible.
 
-@torch.inference_mode()
-def predict_first(anchor_idx, partner_idx):
-    x_a, _ = val[anchor_idx]
-    x_partner, _ = val[partner_idx]
-    batch = torch.stack([x_a, x_partner]).to(device)
-    pred_a = model(batch)[0]  # Only A's forecast; ignore the partner's forecast.
-    return data.scaler.inverse_transform(pred_a).cpu()
+A checkpoint loading successfully does not mean the old and corrected experiments are equivalent.
 
-n = len(val)
-for a, b, c in [(0, n // 3, 2 * n // 3), (n // 2, 0, n - 1)]:
-    ab = predict_first(a, b)
-    ab_repeat = predict_first(a, b)
-    ac = predict_first(a, c)
+The paper describes spatial attention over sensor nodes. The corrected `[B*T, N, D]` interpretation is intended to match this design more closely.
 
-    repeat_diff = (ab - ab_repeat).abs()
-    partner_diff = (ab - ac).abs()
-    print(
-        f"anchor={a} | identical batch max={repeat_diff.max().item():.8f} | "
-        f"changed partner mean={partner_diff.mean().item():.8f} | "
-        f"changed partner max={partner_diff.max().item():.8f}"
-    )
-The identical-batch repeat gives you a numerical reference. The other comparison changes only the partner: A’s history, batch position, checkpoint, and forecast horizon stay fixed. The differences are in traffic-flow units.
+---
 
-If batch_first=False and changing the partner moves A’s prediction clearly beyond the repeat difference, you have direct evidence of cross-sample dependence. The next experiment is the axis correction alone, keeping alpha fixed at 0.1.
-If batch_first=False but the differences are negligible, the axis convention still needs checking against the actual forward() reshape, but you have not demonstrated a material forecast effect on those windows.
-If batch_first=True, do not apply the proposed one-line fix. Your loaded model already differs from the version we reviewed.
-Send the batch_first value and the two output rows. That is enough to decide the next step without spending another training epoch or touching either checkpoint.
+## 10. What I Need You to Do Next
+
+Work in phases. Do not immediately start a full 300-epoch training run.
+
+### Phase 1 – Inspect the existing repositories
+
+Inspect all three project directories.
+
+Identify:
+- Model definition files.
+- Transformer construction.
+- Forward-pass tensor reshaping.
+- Dynamic graph implementation.
+- Training entry point.
+- Configuration files.
+- Data loader.
+- Checkpoint-saving and checkpoint-loading logic.
+- Evaluation script.
+- Experiment log locations.
+
+Compare the three implementations and identify exactly which files differ.
+
+Do not assume that the source files are identical merely because the versions are conceptually related.
+
+### Phase 2 – Permanently correct the Transformer
+
+Set `batch_first=True` directly in the TransformerEncoderLayer constructor.
+
+Verify:
+- Every intended Transformer layer uses `batch_first=True`.
+- The input tensor is `[B*T, N, D]`.
+- The Transformer attends over the N sensor nodes.
+- The output shape is preserved.
+- Model predictions remain `[B, 12, 307, 1]`.
+- No accidental changes are made to other architecture components.
+
+Run the batch-partner diagnostic again using a fresh model.
+
+### Phase 3 – Test GPU memory and training
+
+My GPU has only 4 GB memory.
+
+Before a full training run:
+1. Instantiate the corrected model.
+2. Run one forward pass.
+3. Run one backward pass.
+4. Run one optimizer update.
+5. Check loss and gradients.
+6. Measure peak GPU memory.
+7. Check that the predicted tensor has the correct shape.
+
+Use batch size 2 initially.
+
+Do not increase batch size unless there is a clear memory and experimental justification.
+
+If an out-of-memory error occurs, investigate it before changing model architecture.
+
+### Phase 4 – Re-run the experiments fairly
+
+Use separate fresh experiment directories.
+
+Recommended order:
+
+1. Corrected original STGFMamba.
+2. Corrected Version 2 fixed-alpha dynamic graph.
+3. Corrected Version 3 learnable-alpha dynamic graph.
+
+Keep the following consistent:
+- Dataset.
+- Train/validation/test split.
+- Random seed.
+- Data preprocessing.
+- Scaler.
+- Input and prediction windows.
+- Loss function.
+- Optimizer.
+- Learning rate.
+- Scheduler.
+- Batch size.
+- Early-stopping rule.
+- Evaluation procedure.
+
+Train each corrected model from scratch.
+
+Save the best validation checkpoint and evaluate the test set only after the model-selection procedure is complete.
+
+### Phase 5 – Results and thesis comparison
+
+Build a comparison table containing:
+
+| Model | Best Epoch | Test RMSE | Test MAE | Test MAPE | Parameters | GFLOPs | Peak GPU Memory |
+|---|---|---|---|---|---|---|---|
+
+Also track:
+- Training time.
+- Validation metrics by epoch.
+- Best-checkpoint epoch.
+- Learned alpha for Version 3.
+- Early-stopping epoch.
+- Test evaluation metrics.
+- Random seed.
+- Experiment configuration.
+
+Do not fill missing results with estimates.
+
+Clearly label unfinished experiments.
+
+---
+
+## 11. Coding and Research Rules
+
+Follow these rules throughout the project:
+
+1. Never delete or overwrite previous experiment results.
+2. Before editing a file, inspect the existing implementation.
+3. Explain the proposed changes before making significant architectural changes.
+4. Keep the original baseline architecture unchanged except for explicitly approved corrections.
+5. Avoid unrelated refactoring.
+6. Maintain separate checkpoints and logs for every experiment.
+7. Record the exact configuration used for every run.
+8. Do not silently change the dataset split or preprocessing.
+9. Do not invent metrics, experiment results, or learned parameters.
+10. Do not report smoke-test results as completed experimental results.
+11. Verify all tensor shapes during model modifications.
+12. Check for cross-sample dependencies when modifying Transformer or batch operations.
+13. Use the explicit Python 3.11 environment.
+14. Consider the 4 GB GPU memory constraint.
+15. Distinguish paper-reported results from my experimental results.
+16. Clearly distinguish confirmed findings, hypotheses and recommendations.
+17. Whenever possible, provide exact filenames and line numbers for important findings.
+18. Do not launch long training jobs without first completing the architecture and memory checks.
+
+---
+
+## 12. Your First Task
+
+Before modifying anything, inspect all three project directories and produce a technical audit.
+
+Your audit must answer:
+
+1. Where is the Transformer implemented in each version?
+2. Is `batch_first` currently set correctly?
+3. Are the forward-pass reshape operations consistent with the Transformer configuration?
+4. Are all three versions affected by the same issue?
+5. Does the corrected implementation attend across the 307 sensors independently for every sample and time step?
+6. What files need modification?
+7. Will the correction require fresh training?
+8. Could it increase GPU memory consumption?
+9. What tests should be conducted before full training?
+10. What is the safest order for the corrected experiments?
+
+**Do not start training yet. First inspect the code and give me the audit with evidence from the actual source files.**
+
+The main objective is to build a reliable, reproducible and scientifically fair comparison between original STGFMamba, fixed-alpha dynamic graph STGFMamba and learnable-alpha dynamic graph STGFMamba.
