@@ -1,520 +1,99 @@
+My recommendation: don’t spend your next full training run tuning alpha. First verify one tensor-axis issue in the spatial Transformer. If your training copy matches the models.py you pasted, make that one correction and train the fixed-alpha v2 model again. This is a stronger next experiment because it addresses a specific mismatch between the paper and the implementation, and you can verify the mechanism before spending another day on the RTX 3050.
+
+What your results actually say
+PEMS04 validation	Best epoch	MAE ↓	RMSE ↓	MAPE ↓
+v2, fixed α = 0.1	83	18.39	30.46	11.72%
+v3, learnable α, best through epoch 51	43	18.57	30.66	11.83%
+v3 minus v2		+0.18	+0.20	+0.11 percentage points
+v3 is behind on all three validation metrics so far. It has not exhausted patience (8/20), its best epoch is earlier than v2’s, and the excerpt contains neither a learned alpha value nor a test result. So this is not proof that learnable alpha failed, but it is also not a reason to invest in a more elaborate gate. If v3 is paused, preserve its best and latest checkpoints rather than restarting it. At the logged mean of 6,425 seconds per epoch, even 12 more epochs would cost roughly 22 hours including validation.
+
+The higher-value finding: the “spatial” Transformer is attending along the wrong axis
+I need to correct an important point from my earlier analysis: I previously described the Transformer in your pasted code as attending across 307 sensors. That was incorrect. These two lines must be read together:
+
+python
+
+# STGFMamba.__init__
+nn.TransformerEncoderLayer(
+    emb_scan_dim, nhead=4, dim_feedforward=ff_dim, dropout=dropout
+)
+
+# STGFMamba.forward
+out_emb = out_emb.reshape(batch_size * num_steps, num_nodes, -1)
+out_emb = self.transformer_encoder(out_emb)
+The layer defaults to batch_first=False, meaning it interprets its input as [sequence, batch, features]. Your reshape supplies [B*T, N, D]. On PEMS04 with batch size 2, that is [24, 307, 128].
+
+What attention mixes	What stays independent at this layer
+As pasted	24 positions: 12 times from each of two separate forecast samples	307 sensors
+As intended in paper §4.4	307 sensors at one time in one sample	24 sample–time pairs
+This is more important than whether alpha learns 0.08 or 0.15. In the pasted implementation, a forecast for sample A can depend on which unrelated sample B happens to share its inference batch. If the evaluation loader pairs consecutive overlapping windows, the second window can even contain an observation later than the first forecast’s cutoff. That is a potential evaluation leak, not a claim about the paper’s unpublished training run. It also means that correcting the axis is not guaranteed to lower the reported error: it removes an unintended source of information while enabling the intended sensor-to-sensor attention.
+
+This is worth prioritizing because the paper’s Table 3 reports PEMS04 MAE 18.03 with the spatial Transformer and 18.64 without it. That 0.61 is a removal ablation, not the gain you should expect from the fix. It does establish that the paper regards this stage as consequential enough to verify before refining the graph gate.
+
+The exact experiment I would run
+1. First, do a validation-only batch-partner check on the existing v2 checkpoint. On the training laptop, put the model in eval() mode and select three distinct validation windows, A, B and C. Predict batches [A, B] and [A, C], keeping A in the same slot. Compare only A’s predictions: record their mean and maximum absolute difference. Repeat across several choices of partners. This takes forward passes, not epochs. Also confirm that the actual loaded attention layer has self_attn.batch_first == False. If your training copy already uses True or transposes before the call, do not apply the fix blindly.
+
+2. If confirmed, make exactly one architecture change in a new experiment copy. In 
+models.py
+, class STGFMamba, method __init__, set:
+
+python
+
+nn.TransformerEncoderLayer(
+    emb_scan_dim,
+    nhead=4,
+    dim_feedforward=ff_dim,
+    dropout=dropout,
+    batch_first=True,
+)
+Keep the existing [B*T, N, D] reshape. Now N is the attention sequence. Repeat the partner check: A’s predictions should now agree up to floating-point tolerance, assuming no other layer mixes batch samples. No parameters are added. Attention over 307 sensors does cost more than attention over 24 positions, so check peak memory and time for one full batch-2 training step before committing to the laptop run. If it does not fit comfortably, this is the experiment I would move to the college GPU.
+
+3. Train v2-fixed-alpha-spatial-axis from scratch, not from the old weights. Use fixed α=0.1, seed 11, and the same actual optimizer-step cadence, split, scaler, windows, loss, scheduler, and checkpoint-selection rule as your completed v2 run. Keep order, k_top, and batch size unchanged. Use a fresh result directory. The existing fixed-alpha test result is your practical reference; use validation for decisions and evaluate the selected checkpoint on test once.
+
+4. If promising, run the decisive thesis control: original STGFMamba with the same corrected attention axis, but without your traffic-conditioned graph. This separates two claims that a reviewer will otherwise challenge: “we corrected spatial attention” versus “our dynamic graph adds predictive value.” Compare those two corrected models under matched seeds. A correction alone is valuable engineering; an additional reproducible gain from your graph is the research contribution.
+
+Your fixed-alpha test result is 18.3133 MAE / 29.9829 RMSE / 11.9280% MAPE. To beat Table 2 on all three, you still need reductions greater than 0.2833 MAE, 0.4829 RMSE, and 0.1480 percentage points MAPE. No available result guarantees those gains. The best next move is the batch-partner check, not another 50-epoch bet: it can tell you in minutes whether the model you are trying to improve is actually performing spatial attention at all.
 
 
-I have inspected your uploaded PowerShell output and extracted the actual experiment records.
+Thought complete
+**Planning a concise next step** I’m checking whether the previous answer already covers the main request, so I don’t want to repeat it unnecessarily. A useful addition would be a small, immediate validation procedure that assumes the training laptop and evaluator already exist. I’m focusing on paired comparisons such as A–B–A–C, repeated under controlled seeds and windows, while recording variability. I’ll verify tensor layout and standardized units, invert scaling consistently when comparing outputs, and avoid implying that leakage has been measured without evidence. If retraining is needed, I’ll specify training from scratch.**Preparing validation examples** I’m suggesting a path rather than creating files automatically. I’m assuming the checkpoint matches the expected version and that the validation dataset is already available through its loader, with a small batch size. I’ll select distinct examples by index, place them on the model’s device, and print precise outputs without premature rounding. Reporting repeated comparisons in consistent units should make discrepancies visible and reproducible. I’ll treat compatibility loading only as a structural diagnostic, not proof that the underlying issue is absent.
+The next step is a validation-only batch-partner check on your existing v2 fixed-alpha checkpoint. You do not need to retrain or modify the architecture to do it.
 
-STGFMamba-v3-LearnableAlpha — training summary
-Epochs completed
+On your training laptop, reuse the evaluator that successfully loaded dynamic_graph_best.pickle. After it restores the v2 model, use the validation dataset instead of calling the test-set evaluation. The snippet below assumes model is the restored model and data is your DataHandler. It does not write files or update weights.
 
-51
-Best validation epoch
+python
 
-43
-Best validation RMSE
+import torch
 
-30.66
-Best validation MAE
+model.eval()
+device = next(model.parameters()).device
+val = data.val_loader.dataset
+attention = model.transformer_encoder.layers[0].self_attn
+print("Transformer batch_first:", attention.batch_first)
 
-18.57
-Best validation results
+@torch.inference_mode()
+def predict_first(anchor_idx, partner_idx):
+    x_a, _ = val[anchor_idx]
+    x_partner, _ = val[partner_idx]
+    batch = torch.stack([x_a, x_partner]).to(device)
+    pred_a = model(batch)[0]  # Only A's forecast; ignore the partner's forecast.
+    return data.scaler.inverse_transform(pred_a).cpu()
 
-Loss: 17.88
+n = len(val)
+for a, b, c in [(0, n // 3, 2 * n // 3), (n // 2, 0, n - 1)]:
+    ab = predict_first(a, b)
+    ab_repeat = predict_first(a, b)
+    ac = predict_first(a, c)
 
-RMSE: 30.66
+    repeat_diff = (ab - ab_repeat).abs()
+    partner_diff = (ab - ac).abs()
+    print(
+        f"anchor={a} | identical batch max={repeat_diff.max().item():.8f} | "
+        f"changed partner mean={partner_diff.mean().item():.8f} | "
+        f"changed partner max={partner_diff.max().item():.8f}"
+    )
+The identical-batch repeat gives you a numerical reference. The other comparison changes only the partner: A’s history, batch position, checkpoint, and forecast horizon stay fixed. The differences are in traffic-flow units.
 
-MAE: 18.57
-
-MAPE: 11.83
-
-Maximum GPU memory: 2.0957 GiB
-
-The log shows training reached epoch 51, with 8/20 patience at the last recorded epoch. This is not evidence that training completed all 300 configured epochs.
-
-3. Download your Google Sheets files
-Complete Excel workbook
-
-Two sheets: epoch-wise logs and experiment summary
-Recommended
-Download Excel workbook⁠
-
-CSV training log
-
-All 51 epochs, ready for Google Sheets
-Download CSV file⁠
-
-4. Import into Google Sheets
-Download the Excel or CSV file.
-
-Open Google Sheets.
-
-Create a blank spreadsheet.
-
-Select File → Import → Upload.
-
-Upload your downloaded file.
-
-Important experiment observations:
-
-Best validation performance occurred at epoch 43.
-
-Training continued until epoch 51 in the supplied log.
-
-Test-set metrics are not available in this log.
-
-The experiment configuration specifies 300 epochs and patience 20. 
-Pasted text(20261204-144750).txt
-
-You now have a structured record of all 51 training epochs for your thesis comparison.
-
-
-STGFMamba_v3_LearnableAlpha_Google_Sheets.xlsx
-Excel
-
-STGFMamba_v3_LearnableAlpha_training_log.csv
-Spreadsheet
-
-
-
-
-sktop\thesis work\STGFMamba-v3-LearnableAlpha> cd "C:\Users\sahil\OneDrive\Desktop\thesis work\STGFMamba-v3-LearnableAlpha"
-PS C:\Users\sahil\OneDrive\Desktop\thesis work\STGFMamba-v3-LearnableAlpha> Get-ChildItem -Recurse -File |
->> Where-Object {
->>     $_.Extension -in ".log", ".txt", ".csv", ".json"
->> } |
->> Select-Object FullName
-
-FullName                                                                                                                                                                      
---------                                                                                                                                                                      
-C:\Users\sahil\OneDrive\Desktop\thesis work\STGFMamba-v3-LearnableAlpha\dynamic_graph.json                                                                                    
-C:\Users\sahil\OneDrive\Desktop\thesis work\STGFMamba-v3-LearnableAlpha\flops_profiler_report.txt                                                                             
-C:\Users\sahil\OneDrive\Desktop\thesis work\STGFMamba-v3-LearnableAlpha\learnable_alpha.json                                                                                  
-C:\Users\sahil\OneDrive\Desktop\thesis work\STGFMamba-v3-LearnableAlpha\template.json                                                                                         
-C:\Users\sahil\OneDrive\Desktop\thesis work\STGFMamba-v3-LearnableAlpha\baseline_reference\template.json                                                                      
-C:\Users\sahil\OneDrive\Desktop\thesis work\STGFMamba-v3-LearnableAlpha\checkpoint_backup_before_resume\logs\dynamic_graph.log                                                
-C:\Users\sahil\OneDrive\Desktop\thesis work\STGFMamba-v3-LearnableAlpha\checkpoint_backup_before_resume_20261115\dynamic_graph.json                                           
-C:\Users\sahil\OneDrive\Desktop\thesis work\STGFMamba-v3-LearnableAlpha\checkpoint_backup_before_resume_20261115\logs\dynamic_graph.log                                       
-C:\Users\sahil\OneDrive\Desktop\thesis work\STGFMamba-v3-LearnableAlpha\checkpoint_backup_epoch77\dynamic_graph.log                                                           
-C:\Users\sahil\OneDrive\Desktop\thesis work\STGFMamba-v3-LearnableAlpha\experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log
-                                                                            $log = ".\experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log"
->> 
->> Get-Content $log -Tail 100sktop\thesis work\STGFMamba-v3-LearnableAlpha> 
-[2026/12/01 09:48:10] [INFO]: [VALIDATION] <PERFORMANCE> loss: 18.93 / RMSE: 31.74 / MAE: 19.59 / MAPE: 12.80
-[2026/12/01 09:48:10] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 18.93 / RMSE: 31.74 / MAE: 19.59 / MAPE: 12.80
-[2026/12/01 11:36:40] [INFO]: [TRAIN] Epoch: 0020 (1/20) / Best Epoch: 0019 / Loss: 18.78346 / Epoch Time: 6510.092s / Mean Epoch Time: 6494.784s / Elapsed Time: 132973.103s / Max GPU Mem: 2.0957 GiB
-[2026/12/01 11:39:22] [INFO]: [VALIDATION] <PERFORMANCE> loss: 18.97 / RMSE: 32.06 / MAE: 19.65 / MAPE: 12.80
-[2026/12/01 11:39:22] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 18.93 / RMSE: 31.74 / MAE: 19.59 / MAPE: 12.80
-[2026/12/01 13:28:04] [INFO]: [TRAIN] Epoch: 0021 (2/20) / Best Epoch: 0019 / Loss: 18.10598 / Epoch Time: 6521.834s / Mean Epoch Time: 6496.072s / Elapsed Time: 139656.661s / Max GPU Mem: 2.0957 GiB
-[2026/12/01 13:30:43] [INFO]: [VALIDATION] <PERFORMANCE> loss: 18.33 / RMSE: 31.05 / MAE: 18.99 / MAPE: 13.17
-[2026/12/01 13:30:43] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 18.33 / RMSE: 31.05 / MAE: 18.99 / MAPE: 13.17
-[2026/12/01 15:19:01] [INFO]: [TRAIN] Epoch: 0022 (1/20) / Best Epoch: 0021 / Loss: 18.09821 / Epoch Time: 6498.711s / Mean Epoch Time: 6496.192s / Elapsed Time: 146314.027s / Max GPU Mem: 2.0957 GiB
-[2026/12/01 15:21:44] [INFO]: [VALIDATION] <PERFORMANCE> loss: 18.38 / RMSE: 31.20 / MAE: 19.05 / MAPE: 12.41
-[2026/12/01 15:21:44] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 18.38 / RMSE: 31.20 / MAE: 19.05 / MAPE: 12.41
-[2026/12/01 17:09:36] [INFO]: [TRAIN] Epoch: 0023 (1/20) / Best Epoch: 0022 / Loss: 18.05389 / Epoch Time: 6471.773s / Mean Epoch Time: 6495.131s / Elapsed Time: 152948.321s / Max GPU Mem: 2.0957 GiB
-[2026/12/01 17:12:14] [INFO]: [VALIDATION] <PERFORMANCE> loss: 18.28 / RMSE: 31.07 / MAE: 18.96 / MAPE: 12.21
-[2026/12/01 17:12:14] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 18.28 / RMSE: 31.07 / MAE: 18.96 / MAPE: 12.21
-[2026/12/01 18:58:00] [INFO]: [TRAIN] Epoch: 0024 (1/20) / Best Epoch: 0023 / Loss: 18.03498 / Epoch Time: 6346.103s / Mean Epoch Time: 6488.921s / Elapsed Time: 159452.354s / Max GPU Mem: 2.0957 GiB
-[2026/12/01 19:00:36] [INFO]: [VALIDATION] <PERFORMANCE> loss: 18.76 / RMSE: 31.56 / MAE: 19.44 / MAPE: 12.47
-[2026/12/01 19:00:36] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 18.28 / RMSE: 31.07 / MAE: 18.96 / MAPE: 12.21
-[2026/12/01 20:51:04] [INFO]: [TRAIN] Epoch: 0025 (2/20) / Best Epoch: 0023 / Loss: 18.03533 / Epoch Time: 6628.118s / Mean Epoch Time: 6494.489s / Elapsed Time: 166236.923s / Max GPU Mem: 2.0957 GiB
-[2026/12/01 20:53:51] [INFO]: [VALIDATION] <PERFORMANCE> loss: 18.49 / RMSE: 31.19 / MAE: 19.17 / MAPE: 12.47
-[2026/12/01 20:53:51] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 18.28 / RMSE: 31.07 / MAE: 18.96 / MAPE: 12.21
-[2026/12/01 22:42:05] [INFO]: [TRAIN] Epoch: 0026 (3/20) / Best Epoch: 0023 / Loss: 18.00824 / Epoch Time: 6493.928s / Mean Epoch Time: 6494.467s / Elapsed Time: 172897.383s / Max GPU Mem: 2.0957 GiB
-[2026/12/01 22:44:50] [INFO]: [VALIDATION] <PERFORMANCE> loss: 18.37 / RMSE: 31.22 / MAE: 19.05 / MAPE: 12.25
-[2026/12/01 22:44:50] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 18.28 / RMSE: 31.07 / MAE: 18.96 / MAPE: 12.21
-[2026/12/02 00:33:24] [INFO]: [TRAIN] Epoch: 0027 (4/20) / Best Epoch: 0023 / Loss: 18.01659 / Epoch Time: 6513.894s / Mean Epoch Time: 6495.187s / Elapsed Time: 179576.283s / Max GPU Mem: 2.0957 GiB
-[2026/12/02 00:36:06] [INFO]: [VALIDATION] <PERFORMANCE> loss: 18.36 / RMSE: 31.05 / MAE: 19.03 / MAPE: 12.22
-[2026/12/02 00:36:06] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 18.28 / RMSE: 31.07 / MAE: 18.96 / MAPE: 12.21
-[2026/12/02 02:23:49] [INFO]: [TRAIN] Epoch: 0028 (5/20) / Best Epoch: 0023 / Loss: 17.98745 / Epoch Time: 6462.146s / Mean Epoch Time: 6494.007s / Elapsed Time: 186201.175s / Max GPU Mem: 2.0957 GiB
-[2026/12/02 02:26:23] [INFO]: [VALIDATION] <PERFORMANCE> loss: 18.33 / RMSE: 30.97 / MAE: 18.98 / MAPE: 13.36
-[2026/12/02 02:26:23] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 18.28 / RMSE: 31.07 / MAE: 18.96 / MAPE: 12.21
-[2026/12/02 04:14:13] [INFO]: [TRAIN] Epoch: 0029 (6/20) / Best Epoch: 0023 / Loss: 17.97626 / Epoch Time: 6470.011s / Mean Epoch Time: 6493.179s / Elapsed Time: 192826.066s / Max GPU Mem: 2.0957 GiB
-[2026/12/02 04:16:52] [INFO]: [VALIDATION] <PERFORMANCE> loss: 18.20 / RMSE: 31.02 / MAE: 18.88 / MAPE: 12.04
-[2026/12/02 04:16:52] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 18.20 / RMSE: 31.02 / MAE: 18.88 / MAPE: 12.04
-[2026/12/02 06:05:19] [INFO]: [TRAIN] Epoch: 0030 (1/20) / Best Epoch: 0029 / Loss: 17.96767 / Epoch Time: 6506.632s / Mean Epoch Time: 6493.628s / Elapsed Time: 199491.258s / Max GPU Mem: 2.0957 GiB
-[2026/12/02 06:07:57] [INFO]: [VALIDATION] <PERFORMANCE> loss: 18.21 / RMSE: 31.01 / MAE: 18.90 / MAPE: 12.15
-[2026/12/02 06:07:57] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 18.20 / RMSE: 31.02 / MAE: 18.88 / MAPE: 12.04
-[2026/12/02 07:57:10] [INFO]: [TRAIN] Epoch: 0031 (2/20) / Best Epoch: 0029 / Loss: 17.95575 / Epoch Time: 6553.041s / Mean Epoch Time: 6495.544s / Elapsed Time: 206202.601s / Max GPU Mem: 2.0957 GiB
-[2026/12/02 07:59:49] [INFO]: [VALIDATION] <PERFORMANCE> loss: 18.36 / RMSE: 30.97 / MAE: 19.05 / MAPE: 12.22
-[2026/12/02 07:59:49] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 18.20 / RMSE: 31.02 / MAE: 18.88 / MAPE: 12.04
-[2026/12/02 09:50:28] [INFO]: [TRAIN] Epoch: 0032 (3/20) / Best Epoch: 0029 / Loss: 17.95806 / Epoch Time: 6639.437s / Mean Epoch Time: 6500.041s / Elapsed Time: 213000.930s / Max GPU Mem: 2.0957 GiB
-[2026/12/02 09:53:19] [INFO]: [VALIDATION] <PERFORMANCE> loss: 18.28 / RMSE: 31.07 / MAE: 18.97 / MAPE: 12.20
-[2026/12/02 09:53:19] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 18.20 / RMSE: 31.02 / MAE: 18.88 / MAPE: 12.04
-[2026/12/02 11:58:33] [INFO]: [VALIDATION] <PERFORMANCE> loss: 18.28 / RMSE: 31.07 / MAE: 18.97 / MAPE: 12.20
-[2026/12/02 11:58:33] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 18.20 / RMSE: 31.02 / MAE: 18.88 / MAPE: 12.04
-[2026/12/02 13:43:32] [INFO]: [TRAIN] Epoch: 0033 (4/20) / Best Epoch: 0029 / Loss: 17.94071 / Epoch Time: 6298.566s / Mean Epoch Time: 6493.936s / Elapsed Time: 219470.651s / Max GPU Mem: 2.0957 GiB
-[2026/12/02 13:46:05] [INFO]: [VALIDATION] <PERFORMANCE> loss: 18.39 / RMSE: 31.11 / MAE: 19.08 / MAPE: 12.09
-[2026/12/02 13:46:05] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 18.20 / RMSE: 31.02 / MAE: 18.88 / MAPE: 12.04
-[2026/12/02 15:33:11] [INFO]: [TRAIN] Epoch: 0034 (5/20) / Best Epoch: 0029 / Loss: 17.92637 / Epoch Time: 6426.419s / Mean Epoch Time: 6491.950s / Elapsed Time: 226050.089s / Max GPU Mem: 2.0957 GiB
-[2026/12/02 15:36:32] [INFO]: [VALIDATION] <PERFORMANCE> loss: 18.17 / RMSE: 30.96 / MAE: 18.86 / MAPE: 12.31
-[2026/12/02 15:36:32] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 18.20 / RMSE: 31.02 / MAE: 18.88 / MAPE: 12.04
-[2026/12/02 17:21:29] [INFO]: [TRAIN] Epoch: 0035 (6/20) / Best Epoch: 0029 / Loss: 17.92401 / Epoch Time: 6297.541s / Mean Epoch Time: 6486.395s / Elapsed Time: 232547.908s / Max GPU Mem: 2.0957 GiB
-[2026/12/02 17:24:11] [INFO]: [VALIDATION] <PERFORMANCE> loss: 18.27 / RMSE: 31.10 / MAE: 18.96 / MAPE: 12.21
-[2026/12/02 17:24:11] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 18.20 / RMSE: 31.02 / MAE: 18.88 / MAPE: 12.04
-[2026/12/02 19:09:04] [INFO]: [TRAIN] Epoch: 0036 (7/20) / Best Epoch: 0029 / Loss: 17.90842 / Epoch Time: 6293.227s / Mean Epoch Time: 6481.030s / Elapsed Time: 239002.732s / Max GPU Mem: 2.0957 GiB
-[2026/12/02 19:11:54] [INFO]: [VALIDATION] <PERFORMANCE> loss: 18.16 / RMSE: 31.00 / MAE: 18.83 / MAPE: 12.21
-[2026/12/02 19:11:54] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 18.20 / RMSE: 31.02 / MAE: 18.88 / MAPE: 12.04
-[2026/12/02 20:56:22] [INFO]: [TRAIN] Epoch: 0037 (8/20) / Best Epoch: 0029 / Loss: 17.91831 / Epoch Time: 6267.868s / Mean Epoch Time: 6475.268s / Elapsed Time: 245440.408s / Max GPU Mem: 2.0957 GiB
-[2026/12/02 20:59:02] [INFO]: [VALIDATION] <PERFORMANCE> loss: 18.43 / RMSE: 31.16 / MAE: 19.10 / MAPE: 12.21
-[2026/12/02 20:59:02] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 18.20 / RMSE: 31.02 / MAE: 18.88 / MAPE: 12.04
-[2026/12/02 22:43:24] [INFO]: [TRAIN] Epoch: 0038 (9/20) / Best Epoch: 0029 / Loss: 17.89408 / Epoch Time: 6261.576s / Mean Epoch Time: 6469.645s / Elapsed Time: 251862.311s / Max GPU Mem: 2.0957 GiB
-[2026/12/02 22:46:06] [INFO]: [VALIDATION] <PERFORMANCE> loss: 18.11 / RMSE: 30.92 / MAE: 18.80 / MAPE: 12.11
-[2026/12/02 22:46:06] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 18.11 / RMSE: 30.92 / MAE: 18.80 / MAPE: 12.11
-[2026/12/03 00:30:28] [INFO]: [TRAIN] Epoch: 0039 (1/20) / Best Epoch: 0038 / Loss: 17.90120 / Epoch Time: 6262.021s / Mean Epoch Time: 6464.321s / Elapsed Time: 258286.790s / Max GPU Mem: 2.0957 GiB
-[2026/12/03 00:33:13] [INFO]: [VALIDATION] <PERFORMANCE> loss: 18.20 / RMSE: 31.02 / MAE: 18.89 / MAPE: 12.11
-[2026/12/03 00:33:13] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 18.11 / RMSE: 30.92 / MAE: 18.80 / MAPE: 12.11
-[2026/12/03 02:17:15] [INFO]: [TRAIN] Epoch: 0040 (2/20) / Best Epoch: 0038 / Loss: 17.86967 / Epoch Time: 6242.714s / Mean Epoch Time: 6458.781s / Elapsed Time: 264694.100s / Max GPU Mem: 2.0957 GiB
-[2026/12/03 02:19:58] [INFO]: [VALIDATION] <PERFORMANCE> loss: 18.14 / RMSE: 30.99 / MAE: 18.81 / MAPE: 12.33
-[2026/12/03 02:19:58] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 18.11 / RMSE: 30.92 / MAE: 18.80 / MAPE: 12.11
-[2026/12/03 04:04:01] [INFO]: [TRAIN] Epoch: 0041 (3/20) / Best Epoch: 0038 / Loss: 17.56400 / Epoch Time: 6243.825s / Mean Epoch Time: 6453.538s / Elapsed Time: 271100.286s / Max GPU Mem: 2.0957 GiB
-[2026/12/03 04:06:44] [INFO]: [VALIDATION] <PERFORMANCE> loss: 17.98 / RMSE: 30.74 / MAE: 18.66 / MAPE: 11.86
-[2026/12/03 04:06:44] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 17.98 / RMSE: 30.74 / MAE: 18.66 / MAPE: 11.86
-[2026/12/03 05:50:43] [INFO]: [TRAIN] Epoch: 0042 (1/20) / Best Epoch: 0041 / Loss: 17.53390 / Epoch Time: 6239.142s / Mean Epoch Time: 6448.434s / Elapsed Time: 277501.603s / Max GPU Mem: 2.0957 GiB
-[2026/12/03 05:53:21] [INFO]: [VALIDATION] <PERFORMANCE> loss: 18.03 / RMSE: 30.83 / MAE: 18.72 / MAPE: 11.85
-[2026/12/03 05:53:21] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 17.98 / RMSE: 30.74 / MAE: 18.66 / MAPE: 11.86
-[2026/12/03 07:37:29] [INFO]: [TRAIN] Epoch: 0043 (2/20) / Best Epoch: 0041 / Loss: 17.52860 / Epoch Time: 6247.524s / Mean Epoch Time: 6443.761s / Elapsed Time: 283907.483s / Max GPU Mem: 2.0957 GiB
-[2026/12/03 07:40:08] [INFO]: [VALIDATION] <PERFORMANCE> loss: 17.88 / RMSE: 30.66 / MAE: 18.57 / MAPE: 11.83
-[2026/12/03 07:40:08] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 17.88 / RMSE: 30.66 / MAE: 18.57 / MAPE: 11.83
-[2026/12/03 09:24:22] [INFO]: [TRAIN] Epoch: 0044 (1/20) / Best Epoch: 0043 / Loss: 17.52452 / Epoch Time: 6254.059s / Mean Epoch Time: 6439.450s / Elapsed Time: 290320.416s / Max GPU Mem: 2.0957 GiB
-[2026/12/03 09:27:01] [INFO]: [VALIDATION] <PERFORMANCE> loss: 17.93 / RMSE: 30.82 / MAE: 18.62 / MAPE: 11.83
-[2026/12/03 09:27:01] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 17.88 / RMSE: 30.66 / MAE: 18.57 / MAPE: 11.83
-[2026/12/03 11:12:00] [INFO]: [TRAIN] Epoch: 0045 (2/20) / Best Epoch: 0043 / Loss: 17.52779 / Epoch Time: 6298.327s / Mean Epoch Time: 6436.314s / Elapsed Time: 296778.601s / Max GPU Mem: 2.0957 GiB
-[2026/12/03 11:14:44] [INFO]: [VALIDATION] <PERFORMANCE> loss: 17.97 / RMSE: 30.82 / MAE: 18.65 / MAPE: 11.91
-[2026/12/03 11:14:44] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 17.88 / RMSE: 30.66 / MAE: 18.57 / MAPE: 11.83
-[2026/12/03 12:59:10] [INFO]: [TRAIN] Epoch: 0046 (3/20) / Best Epoch: 0043 / Loss: 17.51319 / Epoch Time: 6265.599s / Mean Epoch Time: 6432.603s / Elapsed Time: 303208.344s / Max GPU Mem: 2.0957 GiB
-[2026/12/03 13:01:53] [INFO]: [VALIDATION] <PERFORMANCE> loss: 17.95 / RMSE: 30.68 / MAE: 18.62 / MAPE: 11.89
-[2026/12/03 13:01:53] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 17.88 / RMSE: 30.66 / MAE: 18.57 / MAPE: 11.83
-[2026/12/03 14:47:22] [INFO]: [TRAIN] Epoch: 0047 (4/20) / Best Epoch: 0043 / Loss: 17.51024 / Epoch Time: 6329.284s / Mean Epoch Time: 6430.404s / Elapsed Time: 309700.910s / Max GPU Mem: 2.0957 GiB
-[2026/12/03 14:50:02] [INFO]: [VALIDATION] <PERFORMANCE> loss: 17.94 / RMSE: 30.81 / MAE: 18.63 / MAPE: 12.06
-[2026/12/03 14:50:02] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 17.88 / RMSE: 30.66 / MAE: 18.57 / MAPE: 11.83
-[2026/12/03 16:35:06] [INFO]: [TRAIN] Epoch: 0048 (5/20) / Best Epoch: 0043 / Loss: 17.51476 / Epoch Time: 6303.310s / Mean Epoch Time: 6427.757s / Elapsed Time: 316164.308s / Max GPU Mem: 2.0957 GiB
-[2026/12/03 16:37:45] [INFO]: [VALIDATION] <PERFORMANCE> loss: 18.11 / RMSE: 30.91 / MAE: 18.79 / MAPE: 11.87
-[2026/12/03 16:37:45] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 17.88 / RMSE: 30.66 / MAE: 18.57 / MAPE: 11.83
-[2026/12/03 18:23:16] [INFO]: [TRAIN] Epoch: 0049 (6/20) / Best Epoch: 0043 / Loss: 17.52021 / Epoch Time: 6330.985s / Mean Epoch Time: 6425.782s / Elapsed Time: 322654.975s / Max GPU Mem: 2.0957 GiB
-[2026/12/03 18:25:57] [INFO]: [VALIDATION] <PERFORMANCE> loss: 17.90 / RMSE: 30.76 / MAE: 18.57 / MAPE: 12.01
-[2026/12/03 18:25:57] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 17.88 / RMSE: 30.66 / MAE: 18.57 / MAPE: 11.83
-[2026/12/03 20:12:07] [INFO]: [TRAIN] Epoch: 0050 (7/20) / Best Epoch: 0043 / Loss: 17.51017 / Epoch Time: 6370.031s / Mean Epoch Time: 6424.667s / Elapsed Time: 329185.858s / Max GPU Mem: 2.0957 GiB
-[2026/12/03 20:14:48] [INFO]: [VALIDATION] <PERFORMANCE> loss: 18.45 / RMSE: 31.31 / MAE: 19.13 / MAPE: 12.18
-[2026/12/03 20:14:48] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 17.88 / RMSE: 30.66 / MAE: 18.57 / MAPE: 11.83
-[2026/12/03 22:02:30] [INFO]: [TRAIN] Epoch: 0051 (8/20) / Best Epoch: 0043 / Loss: 17.50179 / Epoch Time: 6462.721s / Mean Epoch Time: 6425.413s / Elapsed Time: 335809.065s / Max GPU Mem: 2.0957 GiB
-[2026/12/03 22:05:14] [INFO]: [VALIDATION] <PERFORMANCE> loss: 17.94 / RMSE: 30.74 / MAE: 18.62 / MAPE: 11.84
-[2026/12/03 22:05:14] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 17.88 / RMSE: 30.66 / MAE: 18.57 / MAPE: 11.83
-PS C:\Users\sahil\OneDrive\Desktop\thesis work\STGFMamba-v3-LearnableAlpha> Select-String -Path $log -Pattern "epoch|train|valid|RMSE|MAE|MAPE|loss|lr|BEST|TEST"
-
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:1:[2026/11/29 22:40:25] [INFO]: [CONFIG] setting: {'exp_name': 
-'STGFMamba-v3-LearnableAlpha', 'dataset': 'pems04', 'model': 'STGFMamba', 'in_steps': 12, 'out_steps': 12, 'train_ratio': 60, 'val_ratio': 20, 'seed': 11}
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:2:[2026/11/29 22:40:25] [INFO]: [CONFIG] hyperparameter: {'model': {'emb_dim': 32, 
-'ff_dim': 256, 'num_layers': 3, 'dropout': 0.1, 'e_layers': 4, 'order': 1}, 'training': {'lr_decay_rate': 0.5, 'milestones': [20, 40, 60], 'epochs': 300, 'valid_epoch': 1, 'patience': 20, 
-'batch_size': 2, 'lr': 0.001, 'weight_decay': 0.001}}
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:4:[2026/11/29 22:40:25] [INFO]: [CONFIG] force_retrain: True
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:6:[2026/11/30 00:27:22] [INFO]: [START] Epoch: 0001 (1/20) / Best Epoch: 0000 / Loss: 
-29.83539 / Epoch Time: 6414.811s / Mean Epoch Time: 6414.811s / Elapsed Time: 6414.811s / Max GPU Mem: 2.0957 GiB
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:7:[2026/11/30 00:30:12] [INFO]: [VALIDATION] <PERFORMANCE> loss: 24.16 / RMSE: 38.04 / MAE: 
-24.83 / MAPE: 19.83
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:8:[2026/11/30 00:30:12] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 24.16 / RMSE: 38.04 / 
-MAE: 24.83 / MAPE: 19.83
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:9:[2026/11/30 02:18:28] [INFO]: [TRAIN] Epoch: 0002 (1/20) / Best Epoch: 0001 / Loss: 
-23.63662 / Epoch Time: 6496.106s / Mean Epoch Time: 6455.458s / Elapsed Time: 13080.472s / Max GPU Mem: 2.0957 GiB
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:10:[2026/11/30 02:21:19] [INFO]: [VALIDATION] <PERFORMANCE> loss: 22.42 / RMSE: 36.51 / 
-MAE: 23.09 / MAPE: 15.13
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:11:[2026/11/30 02:21:19] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 22.42 / RMSE: 36.51 
-/ MAE: 23.09 / MAPE: 15.13
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:12:[2026/11/30 04:09:14] [INFO]: [TRAIN] Epoch: 0003 (1/20) / Best Epoch: 0002 / Loss: 
-22.20592 / Epoch Time: 6475.155s / Mean Epoch Time: 6462.024s / Elapsed Time: 19727.044s / Max GPU Mem: 2.0957 GiB
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:13:[2026/11/30 04:11:51] [INFO]: [VALIDATION] <PERFORMANCE> loss: 22.08 / RMSE: 35.67 / 
-MAE: 22.78 / MAPE: 14.79
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:14:[2026/11/30 04:11:51] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 22.08 / RMSE: 35.67 
-/ MAE: 22.78 / MAPE: 14.79
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:15:[2026/11/30 06:00:44] [INFO]: [TRAIN] Epoch: 0004 (1/20) / Best Epoch: 0003 / Loss: 
-21.37816 / Epoch Time: 6532.646s / Mean Epoch Time: 6479.679s / Elapsed Time: 26416.159s / Max GPU Mem: 2.0957 GiB
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:16:[2026/11/30 06:03:22] [INFO]: [VALIDATION] <PERFORMANCE> loss: 21.16 / RMSE: 34.31 / 
-MAE: 21.75 / MAPE: 17.38
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:17:[2026/11/30 06:03:22] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 22.08 / RMSE: 35.67 
-/ MAE: 22.78 / MAPE: 14.79
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:18:[2026/11/30 07:49:58] [INFO]: [TRAIN] Epoch: 0005 (2/20) / Best Epoch: 0003 / Loss: 
-20.74534 / Epoch Time: 6396.376s / Mean Epoch Time: 6463.019s / Elapsed Time: 32970.858s / Max GPU Mem: 2.0957 GiB
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:19:[2026/11/30 07:52:46] [INFO]: [VALIDATION] <PERFORMANCE> loss: 20.51 / RMSE: 33.66 / 
-MAE: 21.20 / MAPE: 13.62
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:20:[2026/11/30 07:52:46] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 20.51 / RMSE: 33.66 
-/ MAE: 21.20 / MAPE: 13.62
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:21:[2026/11/30 09:40:26] [INFO]: [TRAIN] Epoch: 0006 (1/20) / Best Epoch: 0005 / Loss: 
-20.40790 / Epoch Time: 6459.541s / Mean Epoch Time: 6462.439s / Elapsed Time: 39598.598s / Max GPU Mem: 2.0957 GiB
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:22:[2026/11/30 09:43:12] [INFO]: [VALIDATION] <PERFORMANCE> loss: 19.94 / RMSE: 32.95 / 
-MAE: 20.63 / MAPE: 13.46
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:23:[2026/11/30 09:43:12] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 19.94 / RMSE: 32.95 
-/ MAE: 20.63 / MAPE: 13.46
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:24:[2026/11/30 11:32:20] [INFO]: [TRAIN] Epoch: 0007 (1/20) / Best Epoch: 0006 / Loss: 
-19.98435 / Epoch Time: 6547.967s / Mean Epoch Time: 6474.657s / Elapsed Time: 46312.478s / Max GPU Mem: 2.0957 GiB
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:25:[2026/11/30 11:34:56] [INFO]: [VALIDATION] <PERFORMANCE> loss: 20.20 / RMSE: 32.87 / 
-MAE: 20.88 / MAPE: 14.07
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:26:[2026/11/30 11:34:56] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 19.94 / RMSE: 32.95 
-/ MAE: 20.63 / MAPE: 13.46
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:27:[2026/11/30 13:22:27] [INFO]: [TRAIN] Epoch: 0008 (2/20) / Best Epoch: 0006 / Loss: 
-19.81731 / Epoch Time: 6451.483s / Mean Epoch Time: 6471.760s / Elapsed Time: 52919.740s / Max GPU Mem: 2.0957 GiB
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:28:[2026/11/30 13:25:12] [INFO]: [VALIDATION] <PERFORMANCE> loss: 19.98 / RMSE: 33.07 / 
-MAE: 20.65 / MAPE: 13.39
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:29:[2026/11/30 13:25:12] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 19.98 / RMSE: 33.07 
-/ MAE: 20.65 / MAPE: 13.39
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:30:[2026/11/30 15:13:32] [INFO]: [TRAIN] Epoch: 0009 (1/20) / Best Epoch: 0008 / Loss: 
-19.58139 / Epoch Time: 6499.185s / Mean Epoch Time: 6474.808s / Elapsed Time: 59584.175s / Max GPU Mem: 2.0957 GiB
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:31:[2026/11/30 15:16:06] [INFO]: [VALIDATION] <PERFORMANCE> loss: 20.27 / RMSE: 33.18 / 
-MAE: 20.96 / MAPE: 13.14
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:32:[2026/11/30 15:16:06] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 20.27 / RMSE: 33.18 
-/ MAE: 20.96 / MAPE: 13.14
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:33:[2026/11/30 17:03:54] [INFO]: [TRAIN] Epoch: 0010 (1/20) / Best Epoch: 0009 / Loss: 
-19.46261 / Epoch Time: 6467.536s / Mean Epoch Time: 6474.080s / Elapsed Time: 66206.134s / Max GPU Mem: 2.0957 GiB
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:34:[2026/11/30 17:06:31] [INFO]: [VALIDATION] <PERFORMANCE> loss: 19.88 / RMSE: 32.51 / 
-MAE: 20.53 / MAPE: 15.69
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:35:[2026/11/30 17:06:31] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 20.27 / RMSE: 33.18 
-/ MAE: 20.96 / MAPE: 13.14
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:36:[2026/11/30 18:54:50] [INFO]: [TRAIN] Epoch: 0011 (2/20) / Best Epoch: 0009 / Loss: 
-19.32679 / Epoch Time: 6498.773s / Mean Epoch Time: 6476.325s / Elapsed Time: 72862.382s / Max GPU Mem: 2.0957 GiB
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:37:[2026/11/30 18:57:25] [INFO]: [VALIDATION] <PERFORMANCE> loss: 19.63 / RMSE: 32.30 / 
-MAE: 20.29 / MAPE: 13.88
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:38:[2026/11/30 18:57:25] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 19.63 / RMSE: 32.30 
-/ MAE: 20.29 / MAPE: 13.88
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:39:[2026/11/30 20:45:50] [INFO]: [TRAIN] Epoch: 0012 (1/20) / Best Epoch: 0011 / Loss: 
-19.25924 / Epoch Time: 6504.500s / Mean Epoch Time: 6478.673s / Elapsed Time: 79522.377s / Max GPU Mem: 2.0957 GiB
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:40:[2026/11/30 20:48:40] [INFO]: [VALIDATION] <PERFORMANCE> loss: 19.07 / RMSE: 31.81 / 
-MAE: 19.74 / MAPE: 13.86
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:41:[2026/11/30 20:48:40] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 19.07 / RMSE: 31.81 
-/ MAE: 19.74 / MAPE: 13.86
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:42:[2026/11/30 22:38:17] [INFO]: [TRAIN] Epoch: 0013 (1/20) / Best Epoch: 0012 / Loss: 
-19.18967 / Epoch Time: 6577.383s / Mean Epoch Time: 6486.266s / Elapsed Time: 86269.849s / Max GPU Mem: 2.0957 GiB
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:43:[2026/11/30 22:40:57] [INFO]: [VALIDATION] <PERFORMANCE> loss: 19.21 / RMSE: 32.15 / 
-MAE: 19.91 / MAPE: 12.77
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:44:[2026/11/30 22:40:57] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 19.21 / RMSE: 32.15 
-/ MAE: 19.91 / MAPE: 12.77
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:45:[2026/12/01 00:29:47] [INFO]: [TRAIN] Epoch: 0014 (1/20) / Best Epoch: 0013 / Loss: 
-19.10009 / Epoch Time: 6530.050s / Mean Epoch Time: 6489.394s / Elapsed Time: 92959.402s / Max GPU Mem: 2.0957 GiB
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:46:[2026/12/01 00:32:25] [INFO]: [VALIDATION] <PERFORMANCE> loss: 19.07 / RMSE: 32.15 / 
-MAE: 19.77 / MAPE: 12.59
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:47:[2026/12/01 00:32:25] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 19.07 / RMSE: 32.15 
-/ MAE: 19.77 / MAPE: 12.59
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:48:[2026/12/01 02:21:00] [INFO]: [TRAIN] Epoch: 0015 (1/20) / Best Epoch: 0014 / Loss: 
-18.99984 / Epoch Time: 6514.450s / Mean Epoch Time: 6491.064s / Elapsed Time: 99632.401s / Max GPU Mem: 2.0957 GiB
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:49:[2026/12/01 02:23:48] [INFO]: [VALIDATION] <PERFORMANCE> loss: 19.32 / RMSE: 32.33 / 
-MAE: 20.02 / MAPE: 12.92
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:50:[2026/12/01 02:23:48] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 19.07 / RMSE: 32.15 
-/ MAE: 19.77 / MAPE: 12.59
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:51:[2026/12/01 04:12:26] [INFO]: [TRAIN] Epoch: 0016 (2/20) / Best Epoch: 0014 / Loss: 
-18.95544 / Epoch Time: 6517.688s / Mean Epoch Time: 6492.728s / Elapsed Time: 106318.374s / Max GPU Mem: 2.0957 GiB
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:52:[2026/12/01 04:15:08] [INFO]: [VALIDATION] <PERFORMANCE> loss: 19.16 / RMSE: 31.91 / 
-MAE: 19.84 / MAPE: 12.81
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:53:[2026/12/01 04:15:08] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 19.07 / RMSE: 32.15 
-/ MAE: 19.77 / MAPE: 12.59
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:54:[2026/12/01 06:03:16] [INFO]: [TRAIN] Epoch: 0017 (3/20) / Best Epoch: 0014 / Loss: 
-18.88665 / Epoch Time: 6487.713s / Mean Epoch Time: 6492.433s / Elapsed Time: 112968.195s / Max GPU Mem: 2.0957 GiB
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:55:[2026/12/01 06:05:58] [INFO]: [VALIDATION] <PERFORMANCE> loss: 19.72 / RMSE: 32.62 / 
-MAE: 20.44 / MAPE: 12.85
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:56:[2026/12/01 06:05:58] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 19.07 / RMSE: 32.15 
-/ MAE: 19.77 / MAPE: 12.59
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:57:[2026/12/01 07:54:14] [INFO]: [TRAIN] Epoch: 0018 (4/20) / Best Epoch: 0014 / Loss: 
-18.83659 / Epoch Time: 6496.741s / Mean Epoch Time: 6492.672s / Elapsed Time: 119626.891s / Max GPU Mem: 2.0957 GiB
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:58:[2026/12/01 07:56:52] [INFO]: [VALIDATION] <PERFORMANCE> loss: 18.93 / RMSE: 31.87 / 
-MAE: 19.61 / MAPE: 12.86
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:59:[2026/12/01 07:56:52] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 19.07 / RMSE: 32.15 
-/ MAE: 19.77 / MAPE: 12.59
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:60:[2026/12/01 09:45:30] [INFO]: [TRAIN] Epoch: 0019 (5/20) / Best Epoch: 0014 / Loss: 
-18.80866 / Epoch Time: 6517.487s / Mean Epoch Time: 6493.978s / Elapsed Time: 126302.300s / Max GPU Mem: 2.0957 GiB
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:61:[2026/12/01 09:48:10] [INFO]: [VALIDATION] <PERFORMANCE> loss: 18.93 / RMSE: 31.74 / 
-MAE: 19.59 / MAPE: 12.80
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:62:[2026/12/01 09:48:10] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 18.93 / RMSE: 31.74 
-/ MAE: 19.59 / MAPE: 12.80
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:63:[2026/12/01 11:36:40] [INFO]: [TRAIN] Epoch: 0020 (1/20) / Best Epoch: 0019 / Loss: 
-18.78346 / Epoch Time: 6510.092s / Mean Epoch Time: 6494.784s / Elapsed Time: 132973.103s / Max GPU Mem: 2.0957 GiB
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:64:[2026/12/01 11:39:22] [INFO]: [VALIDATION] <PERFORMANCE> loss: 18.97 / RMSE: 32.06 / 
-MAE: 19.65 / MAPE: 12.80
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:65:[2026/12/01 11:39:22] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 18.93 / RMSE: 31.74 
-/ MAE: 19.59 / MAPE: 12.80
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:66:[2026/12/01 13:28:04] [INFO]: [TRAIN] Epoch: 0021 (2/20) / Best Epoch: 0019 / Loss: 
-18.10598 / Epoch Time: 6521.834s / Mean Epoch Time: 6496.072s / Elapsed Time: 139656.661s / Max GPU Mem: 2.0957 GiB
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:67:[2026/12/01 13:30:43] [INFO]: [VALIDATION] <PERFORMANCE> loss: 18.33 / RMSE: 31.05 / 
-MAE: 18.99 / MAPE: 13.17
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:68:[2026/12/01 13:30:43] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 18.33 / RMSE: 31.05 
-/ MAE: 18.99 / MAPE: 13.17
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:69:[2026/12/01 15:19:01] [INFO]: [TRAIN] Epoch: 0022 (1/20) / Best Epoch: 0021 / Loss: 
-18.09821 / Epoch Time: 6498.711s / Mean Epoch Time: 6496.192s / Elapsed Time: 146314.027s / Max GPU Mem: 2.0957 GiB
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:70:[2026/12/01 15:21:44] [INFO]: [VALIDATION] <PERFORMANCE> loss: 18.38 / RMSE: 31.20 / 
-MAE: 19.05 / MAPE: 12.41
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:71:[2026/12/01 15:21:44] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 18.38 / RMSE: 31.20 
-/ MAE: 19.05 / MAPE: 12.41
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:72:[2026/12/01 17:09:36] [INFO]: [TRAIN] Epoch: 0023 (1/20) / Best Epoch: 0022 / Loss: 
-18.05389 / Epoch Time: 6471.773s / Mean Epoch Time: 6495.131s / Elapsed Time: 152948.321s / Max GPU Mem: 2.0957 GiB
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:73:[2026/12/01 17:12:14] [INFO]: [VALIDATION] <PERFORMANCE> loss: 18.28 / RMSE: 31.07 / 
-MAE: 18.96 / MAPE: 12.21
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:74:[2026/12/01 17:12:14] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 18.28 / RMSE: 31.07 
-/ MAE: 18.96 / MAPE: 12.21
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:75:[2026/12/01 18:58:00] [INFO]: [TRAIN] Epoch: 0024 (1/20) / Best Epoch: 0023 / Loss: 
-18.03498 / Epoch Time: 6346.103s / Mean Epoch Time: 6488.921s / Elapsed Time: 159452.354s / Max GPU Mem: 2.0957 GiB
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:76:[2026/12/01 19:00:36] [INFO]: [VALIDATION] <PERFORMANCE> loss: 18.76 / RMSE: 31.56 / 
-MAE: 19.44 / MAPE: 12.47
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:77:[2026/12/01 19:00:36] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 18.28 / RMSE: 31.07 
-/ MAE: 18.96 / MAPE: 12.21
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:78:[2026/12/01 20:51:04] [INFO]: [TRAIN] Epoch: 0025 (2/20) / Best Epoch: 0023 / Loss: 
-18.03533 / Epoch Time: 6628.118s / Mean Epoch Time: 6494.489s / Elapsed Time: 166236.923s / Max GPU Mem: 2.0957 GiB
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:79:[2026/12/01 20:53:51] [INFO]: [VALIDATION] <PERFORMANCE> loss: 18.49 / RMSE: 31.19 / 
-MAE: 19.17 / MAPE: 12.47
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:80:[2026/12/01 20:53:51] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 18.28 / RMSE: 31.07 
-/ MAE: 18.96 / MAPE: 12.21
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:81:[2026/12/01 22:42:05] [INFO]: [TRAIN] Epoch: 0026 (3/20) / Best Epoch: 0023 / Loss: 
-18.00824 / Epoch Time: 6493.928s / Mean Epoch Time: 6494.467s / Elapsed Time: 172897.383s / Max GPU Mem: 2.0957 GiB
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:82:[2026/12/01 22:44:50] [INFO]: [VALIDATION] <PERFORMANCE> loss: 18.37 / RMSE: 31.22 / 
-MAE: 19.05 / MAPE: 12.25
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:83:[2026/12/01 22:44:50] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 18.28 / RMSE: 31.07 
-/ MAE: 18.96 / MAPE: 12.21
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:84:[2026/12/02 00:33:24] [INFO]: [TRAIN] Epoch: 0027 (4/20) / Best Epoch: 0023 / Loss: 
-18.01659 / Epoch Time: 6513.894s / Mean Epoch Time: 6495.187s / Elapsed Time: 179576.283s / Max GPU Mem: 2.0957 GiB
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:85:[2026/12/02 00:36:06] [INFO]: [VALIDATION] <PERFORMANCE> loss: 18.36 / RMSE: 31.05 / 
-MAE: 19.03 / MAPE: 12.22
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:86:[2026/12/02 00:36:06] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 18.28 / RMSE: 31.07 
-/ MAE: 18.96 / MAPE: 12.21
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:87:[2026/12/02 02:23:49] [INFO]: [TRAIN] Epoch: 0028 (5/20) / Best Epoch: 0023 / Loss: 
-17.98745 / Epoch Time: 6462.146s / Mean Epoch Time: 6494.007s / Elapsed Time: 186201.175s / Max GPU Mem: 2.0957 GiB
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:88:[2026/12/02 02:26:23] [INFO]: [VALIDATION] <PERFORMANCE> loss: 18.33 / RMSE: 30.97 / 
-MAE: 18.98 / MAPE: 13.36
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:89:[2026/12/02 02:26:23] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 18.28 / RMSE: 31.07 
-/ MAE: 18.96 / MAPE: 12.21
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:90:[2026/12/02 04:14:13] [INFO]: [TRAIN] Epoch: 0029 (6/20) / Best Epoch: 0023 / Loss: 
-17.97626 / Epoch Time: 6470.011s / Mean Epoch Time: 6493.179s / Elapsed Time: 192826.066s / Max GPU Mem: 2.0957 GiB
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:91:[2026/12/02 04:16:52] [INFO]: [VALIDATION] <PERFORMANCE> loss: 18.20 / RMSE: 31.02 / 
-MAE: 18.88 / MAPE: 12.04
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:92:[2026/12/02 04:16:52] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 18.20 / RMSE: 31.02 
-/ MAE: 18.88 / MAPE: 12.04
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:93:[2026/12/02 06:05:19] [INFO]: [TRAIN] Epoch: 0030 (1/20) / Best Epoch: 0029 / Loss: 
-17.96767 / Epoch Time: 6506.632s / Mean Epoch Time: 6493.628s / Elapsed Time: 199491.258s / Max GPU Mem: 2.0957 GiB
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:94:[2026/12/02 06:07:57] [INFO]: [VALIDATION] <PERFORMANCE> loss: 18.21 / RMSE: 31.01 / 
-MAE: 18.90 / MAPE: 12.15
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:95:[2026/12/02 06:07:57] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 18.20 / RMSE: 31.02 
-/ MAE: 18.88 / MAPE: 12.04
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:96:[2026/12/02 07:57:10] [INFO]: [TRAIN] Epoch: 0031 (2/20) / Best Epoch: 0029 / Loss: 
-17.95575 / Epoch Time: 6553.041s / Mean Epoch Time: 6495.544s / Elapsed Time: 206202.601s / Max GPU Mem: 2.0957 GiB
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:97:[2026/12/02 07:59:49] [INFO]: [VALIDATION] <PERFORMANCE> loss: 18.36 / RMSE: 30.97 / 
-MAE: 19.05 / MAPE: 12.22
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:98:[2026/12/02 07:59:49] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 18.20 / RMSE: 31.02 
-/ MAE: 18.88 / MAPE: 12.04
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:99:[2026/12/02 09:50:28] [INFO]: [TRAIN] Epoch: 0032 (3/20) / Best Epoch: 0029 / Loss: 
-17.95806 / Epoch Time: 6639.437s / Mean Epoch Time: 6500.041s / Elapsed Time: 213000.930s / Max GPU Mem: 2.0957 GiB
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:100:[2026/12/02 09:53:19] [INFO]: [VALIDATION] <PERFORMANCE> loss: 18.28 / RMSE: 31.07 / 
-MAE: 18.97 / MAPE: 12.20
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:101:[2026/12/02 09:53:19] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 18.20 / RMSE: 31.02 
-/ MAE: 18.88 / MAPE: 12.04
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:102:[2026/12/02 11:58:33] [INFO]: [VALIDATION] <PERFORMANCE> loss: 18.28 / RMSE: 31.07 / 
-MAE: 18.97 / MAPE: 12.20
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:103:[2026/12/02 11:58:33] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 18.20 / RMSE: 31.02 
-/ MAE: 18.88 / MAPE: 12.04
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:104:[2026/12/02 13:43:32] [INFO]: [TRAIN] Epoch: 0033 (4/20) / Best Epoch: 0029 / Loss: 
-17.94071 / Epoch Time: 6298.566s / Mean Epoch Time: 6493.936s / Elapsed Time: 219470.651s / Max GPU Mem: 2.0957 GiB
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:105:[2026/12/02 13:46:05] [INFO]: [VALIDATION] <PERFORMANCE> loss: 18.39 / RMSE: 31.11 / 
-MAE: 19.08 / MAPE: 12.09
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:106:[2026/12/02 13:46:05] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 18.20 / RMSE: 31.02 
-/ MAE: 18.88 / MAPE: 12.04
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:107:[2026/12/02 15:33:11] [INFO]: [TRAIN] Epoch: 0034 (5/20) / Best Epoch: 0029 / Loss: 
-17.92637 / Epoch Time: 6426.419s / Mean Epoch Time: 6491.950s / Elapsed Time: 226050.089s / Max GPU Mem: 2.0957 GiB
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:108:[2026/12/02 15:36:32] [INFO]: [VALIDATION] <PERFORMANCE> loss: 18.17 / RMSE: 30.96 / 
-MAE: 18.86 / MAPE: 12.31
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:109:[2026/12/02 15:36:32] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 18.20 / RMSE: 31.02 
-/ MAE: 18.88 / MAPE: 12.04
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:110:[2026/12/02 17:21:29] [INFO]: [TRAIN] Epoch: 0035 (6/20) / Best Epoch: 0029 / Loss: 
-17.92401 / Epoch Time: 6297.541s / Mean Epoch Time: 6486.395s / Elapsed Time: 232547.908s / Max GPU Mem: 2.0957 GiB
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:111:[2026/12/02 17:24:11] [INFO]: [VALIDATION] <PERFORMANCE> loss: 18.27 / RMSE: 31.10 / 
-MAE: 18.96 / MAPE: 12.21
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:112:[2026/12/02 17:24:11] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 18.20 / RMSE: 31.02 
-/ MAE: 18.88 / MAPE: 12.04
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:113:[2026/12/02 19:09:04] [INFO]: [TRAIN] Epoch: 0036 (7/20) / Best Epoch: 0029 / Loss: 
-17.90842 / Epoch Time: 6293.227s / Mean Epoch Time: 6481.030s / Elapsed Time: 239002.732s / Max GPU Mem: 2.0957 GiB
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:114:[2026/12/02 19:11:54] [INFO]: [VALIDATION] <PERFORMANCE> loss: 18.16 / RMSE: 31.00 / 
-MAE: 18.83 / MAPE: 12.21
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:115:[2026/12/02 19:11:54] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 18.20 / RMSE: 31.02 
-/ MAE: 18.88 / MAPE: 12.04
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:116:[2026/12/02 20:56:22] [INFO]: [TRAIN] Epoch: 0037 (8/20) / Best Epoch: 0029 / Loss: 
-17.91831 / Epoch Time: 6267.868s / Mean Epoch Time: 6475.268s / Elapsed Time: 245440.408s / Max GPU Mem: 2.0957 GiB
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:117:[2026/12/02 20:59:02] [INFO]: [VALIDATION] <PERFORMANCE> loss: 18.43 / RMSE: 31.16 / 
-MAE: 19.10 / MAPE: 12.21
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:118:[2026/12/02 20:59:02] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 18.20 / RMSE: 31.02 
-/ MAE: 18.88 / MAPE: 12.04
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:119:[2026/12/02 22:43:24] [INFO]: [TRAIN] Epoch: 0038 (9/20) / Best Epoch: 0029 / Loss: 
-17.89408 / Epoch Time: 6261.576s / Mean Epoch Time: 6469.645s / Elapsed Time: 251862.311s / Max GPU Mem: 2.0957 GiB
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:120:[2026/12/02 22:46:06] [INFO]: [VALIDATION] <PERFORMANCE> loss: 18.11 / RMSE: 30.92 / 
-MAE: 18.80 / MAPE: 12.11
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:121:[2026/12/02 22:46:06] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 18.11 / RMSE: 30.92 
-/ MAE: 18.80 / MAPE: 12.11
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:122:[2026/12/03 00:30:28] [INFO]: [TRAIN] Epoch: 0039 (1/20) / Best Epoch: 0038 / Loss: 
-17.90120 / Epoch Time: 6262.021s / Mean Epoch Time: 6464.321s / Elapsed Time: 258286.790s / Max GPU Mem: 2.0957 GiB
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:123:[2026/12/03 00:33:13] [INFO]: [VALIDATION] <PERFORMANCE> loss: 18.20 / RMSE: 31.02 / 
-MAE: 18.89 / MAPE: 12.11
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:124:[2026/12/03 00:33:13] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 18.11 / RMSE: 30.92 
-/ MAE: 18.80 / MAPE: 12.11
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:125:[2026/12/03 02:17:15] [INFO]: [TRAIN] Epoch: 0040 (2/20) / Best Epoch: 0038 / Loss: 
-17.86967 / Epoch Time: 6242.714s / Mean Epoch Time: 6458.781s / Elapsed Time: 264694.100s / Max GPU Mem: 2.0957 GiB
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:126:[2026/12/03 02:19:58] [INFO]: [VALIDATION] <PERFORMANCE> loss: 18.14 / RMSE: 30.99 / 
-MAE: 18.81 / MAPE: 12.33
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:127:[2026/12/03 02:19:58] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 18.11 / RMSE: 30.92 
-/ MAE: 18.80 / MAPE: 12.11
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:128:[2026/12/03 04:04:01] [INFO]: [TRAIN] Epoch: 0041 (3/20) / Best Epoch: 0038 / Loss: 
-17.56400 / Epoch Time: 6243.825s / Mean Epoch Time: 6453.538s / Elapsed Time: 271100.286s / Max GPU Mem: 2.0957 GiB
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:129:[2026/12/03 04:06:44] [INFO]: [VALIDATION] <PERFORMANCE> loss: 17.98 / RMSE: 30.74 / 
-MAE: 18.66 / MAPE: 11.86
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:130:[2026/12/03 04:06:44] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 17.98 / RMSE: 30.74 
-/ MAE: 18.66 / MAPE: 11.86
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:131:[2026/12/03 05:50:43] [INFO]: [TRAIN] Epoch: 0042 (1/20) / Best Epoch: 0041 / Loss: 
-17.53390 / Epoch Time: 6239.142s / Mean Epoch Time: 6448.434s / Elapsed Time: 277501.603s / Max GPU Mem: 2.0957 GiB
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:132:[2026/12/03 05:53:21] [INFO]: [VALIDATION] <PERFORMANCE> loss: 18.03 / RMSE: 30.83 / 
-MAE: 18.72 / MAPE: 11.85
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:133:[2026/12/03 05:53:21] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 17.98 / RMSE: 30.74 
-/ MAE: 18.66 / MAPE: 11.86
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:134:[2026/12/03 07:37:29] [INFO]: [TRAIN] Epoch: 0043 (2/20) / Best Epoch: 0041 / Loss: 
-17.52860 / Epoch Time: 6247.524s / Mean Epoch Time: 6443.761s / Elapsed Time: 283907.483s / Max GPU Mem: 2.0957 GiB
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:135:[2026/12/03 07:40:08] [INFO]: [VALIDATION] <PERFORMANCE> loss: 17.88 / RMSE: 30.66 / 
-MAE: 18.57 / MAPE: 11.83
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:136:[2026/12/03 07:40:08] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 17.88 / RMSE: 30.66 
-/ MAE: 18.57 / MAPE: 11.83
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:137:[2026/12/03 09:24:22] [INFO]: [TRAIN] Epoch: 0044 (1/20) / Best Epoch: 0043 / Loss: 
-17.52452 / Epoch Time: 6254.059s / Mean Epoch Time: 6439.450s / Elapsed Time: 290320.416s / Max GPU Mem: 2.0957 GiB
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:138:[2026/12/03 09:27:01] [INFO]: [VALIDATION] <PERFORMANCE> loss: 17.93 / RMSE: 30.82 / 
-MAE: 18.62 / MAPE: 11.83
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:139:[2026/12/03 09:27:01] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 17.88 / RMSE: 30.66 
-/ MAE: 18.57 / MAPE: 11.83
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:140:[2026/12/03 11:12:00] [INFO]: [TRAIN] Epoch: 0045 (2/20) / Best Epoch: 0043 / Loss: 
-17.52779 / Epoch Time: 6298.327s / Mean Epoch Time: 6436.314s / Elapsed Time: 296778.601s / Max GPU Mem: 2.0957 GiB
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:141:[2026/12/03 11:14:44] [INFO]: [VALIDATION] <PERFORMANCE> loss: 17.97 / RMSE: 30.82 / 
-MAE: 18.65 / MAPE: 11.91
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:142:[2026/12/03 11:14:44] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 17.88 / RMSE: 30.66 
-/ MAE: 18.57 / MAPE: 11.83
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:143:[2026/12/03 12:59:10] [INFO]: [TRAIN] Epoch: 0046 (3/20) / Best Epoch: 0043 / Loss: 
-17.51319 / Epoch Time: 6265.599s / Mean Epoch Time: 6432.603s / Elapsed Time: 303208.344s / Max GPU Mem: 2.0957 GiB
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:144:[2026/12/03 13:01:53] [INFO]: [VALIDATION] <PERFORMANCE> loss: 17.95 / RMSE: 30.68 / 
-MAE: 18.62 / MAPE: 11.89
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:145:[2026/12/03 13:01:53] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 17.88 / RMSE: 30.66 
-/ MAE: 18.57 / MAPE: 11.83
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:146:[2026/12/03 14:47:22] [INFO]: [TRAIN] Epoch: 0047 (4/20) / Best Epoch: 0043 / Loss: 
-17.51024 / Epoch Time: 6329.284s / Mean Epoch Time: 6430.404s / Elapsed Time: 309700.910s / Max GPU Mem: 2.0957 GiB
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:147:[2026/12/03 14:50:02] [INFO]: [VALIDATION] <PERFORMANCE> loss: 17.94 / RMSE: 30.81 / 
-MAE: 18.63 / MAPE: 12.06
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:148:[2026/12/03 14:50:02] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 17.88 / RMSE: 30.66 
-/ MAE: 18.57 / MAPE: 11.83
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:149:[2026/12/03 16:35:06] [INFO]: [TRAIN] Epoch: 0048 (5/20) / Best Epoch: 0043 / Loss: 
-17.51476 / Epoch Time: 6303.310s / Mean Epoch Time: 6427.757s / Elapsed Time: 316164.308s / Max GPU Mem: 2.0957 GiB
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:150:[2026/12/03 16:37:45] [INFO]: [VALIDATION] <PERFORMANCE> loss: 18.11 / RMSE: 30.91 / 
-MAE: 18.79 / MAPE: 11.87
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:151:[2026/12/03 16:37:45] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 17.88 / RMSE: 30.66 
-/ MAE: 18.57 / MAPE: 11.83
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:152:[2026/12/03 18:23:16] [INFO]: [TRAIN] Epoch: 0049 (6/20) / Best Epoch: 0043 / Loss: 
-17.52021 / Epoch Time: 6330.985s / Mean Epoch Time: 6425.782s / Elapsed Time: 322654.975s / Max GPU Mem: 2.0957 GiB
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:153:[2026/12/03 18:25:57] [INFO]: [VALIDATION] <PERFORMANCE> loss: 17.90 / RMSE: 30.76 / 
-MAE: 18.57 / MAPE: 12.01
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:154:[2026/12/03 18:25:57] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 17.88 / RMSE: 30.66 
-/ MAE: 18.57 / MAPE: 11.83
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:155:[2026/12/03 20:12:07] [INFO]: [TRAIN] Epoch: 0050 (7/20) / Best Epoch: 0043 / Loss: 
-17.51017 / Epoch Time: 6370.031s / Mean Epoch Time: 6424.667s / Elapsed Time: 329185.858s / Max GPU Mem: 2.0957 GiB
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:156:[2026/12/03 20:14:48] [INFO]: [VALIDATION] <PERFORMANCE> loss: 18.45 / RMSE: 31.31 / 
-MAE: 19.13 / MAPE: 12.18
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:157:[2026/12/03 20:14:48] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 17.88 / RMSE: 30.66 
-/ MAE: 18.57 / MAPE: 11.83
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:158:[2026/12/03 22:02:30] [INFO]: [TRAIN] Epoch: 0051 (8/20) / Best Epoch: 0043 / Loss: 
-17.50179 / Epoch Time: 6462.721s / Mean Epoch Time: 6425.413s / Elapsed Time: 335809.065s / Max GPU Mem: 2.0957 GiB
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:159:[2026/12/03 22:05:14] [INFO]: [VALIDATION] <PERFORMANCE> loss: 17.94 / RMSE: 30.74 / 
-MAE: 18.62 / MAPE: 11.84
-experimental_results\STGFMamba-v3-LearnableAlpha\pems04-12-12-60-11-STGFMamba\logs\learnable_alpha.log:160:[2026/12/03 22:05:14] [INFO]: [VALIDATION_BEST] <PERFORMANCE> loss: 17.88 / RMSE: 30.66 
-/ MAE: 18.57 / MAPE: 11.83
-
-
-PS C:\Users\sahil\OneDrive\Desktop\thesis work\STGFMamba-v3-LearnableAlpha> 
+If batch_first=False and changing the partner moves A’s prediction clearly beyond the repeat difference, you have direct evidence of cross-sample dependence. The next experiment is the axis correction alone, keeping alpha fixed at 0.1.
+If batch_first=False but the differences are negligible, the axis convention still needs checking against the actual forward() reshape, but you have not demonstrated a material forecast effect on those windows.
+If batch_first=True, do not apply the proposed one-line fix. Your loaded model already differs from the version we reviewed.
+Send the batch_first value and the two output rows. That is enough to decide the next step without spending another training epoch or touching either checkpoint.
