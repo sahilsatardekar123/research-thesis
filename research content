@@ -1,1 +1,88 @@
 
+## Research Progress Presentation – STGFMamba with Dynamic Graph Learning
+
+Good morning, respected faculty members.
+
+My research focuses on improving traffic flow forecasting using a spatio-temporal deep learning architecture called STGFMamba.
+
+### 1. Research motivation
+
+Traffic forecasting is an important problem in intelligent transportation systems. Accurate traffic predictions can help with traffic management, route planning and congestion reduction.
+
+Traffic conditions change over time, and different road sensors are spatially connected. Therefore, a forecasting model needs to capture both temporal patterns and spatial relationships between sensors.
+
+I selected STGFMamba as my baseline because it combines graph-based spatial learning, Graph Fourier processing, Mamba-based temporal modelling and spatial Transformer components.
+
+### 2. Dataset and baseline implementation
+
+I am using the PEMS04 traffic dataset, which contains observations from 307 traffic sensors.
+
+The dataset has 16,992 time steps with a 5-minute sampling interval.
+
+My forecasting setup uses the previous 12 time steps to predict the next 12 time steps.
+
+First, I studied the original research paper and implemented the baseline STGFMamba model.
+
+The historical baseline test results were MAE 18.34, RMSE 30.03 and MAPE 11.95%.
+
+### 3. Proposed approach – Dynamic Graph Learning
+
+After understanding the baseline architecture, I focused on improving the spatial representation.
+
+My idea was that sensor relationships can change depending on actual traffic conditions. Therefore, relying only on an adaptive graph may not represent all traffic-dependent relationships.
+
+I introduced an additional traffic-conditioned dynamic graph.
+
+The model uses historical traffic flow and adaptive sensor embeddings to calculate relationships between sensors.
+
+It generates a traffic-conditioned adjacency matrix using learned query and key representations.
+
+I then combine this graph with the original adaptive graph using a weighted fusion mechanism.
+
+### 4. Version 2 – Fixed-alpha dynamic graph
+
+In Version 2, I introduced a fixed fusion coefficient of 0.1.
+
+The final adjacency matrix is calculated as:
+
+A final equals 0.9 multiplied by the base adjacency matrix plus 0.1 multiplied by the traffic adjacency matrix.
+
+The purpose is to retain the original adaptive graph while introducing additional information from current traffic conditions.
+
+In the historical experiment, Version 2 achieved MAE 18.3133, RMSE 29.9829 and MAPE 11.9280%.
+
+This showed a small improvement over my historical baseline, although it did not outperform the paper's reported results.
+
+### 5. Version 3 – Learnable-alpha dynamic graph
+
+I also developed a third version in which alpha is trainable rather than fixed.
+
+Instead of manually deciding how much weight the traffic-conditioned graph should receive, the model can learn the fusion coefficient during training.
+
+This version has been implemented and training was started, but I have not yet established its final test performance.
+
+### 6. Implementation validation and important finding
+
+During a more detailed review of the implementation, I discovered an issue in the spatial Transformer.
+
+The Transformer received data in the shape batch-times-time, sensors, features, but the PyTorch layer was using its default batch-first setting.
+
+As a result, the attention operation was not being applied along the intended sensor dimension.
+
+I created a diagnostic experiment to investigate this behaviour.
+
+When I changed the second sample in a batch, the prediction of the first sample also changed. After correcting the attention-axis interpretation for the diagnostic, this unwanted dependence disappeared in the tested cases.
+
+This means that I need to correct the Transformer implementation and repeat the experiments before drawing final conclusions.
+
+### 7. Current progress and future work
+
+My immediate next step is to train the corrected fixed-alpha dynamic graph model from scratch.
+
+I am preparing the experiment on Kaggle GPU, where I will first validate tensor shapes, batch independence, gradients and memory consumption.
+
+After successful validation, I will perform full training, select the best checkpoint using validation performance and evaluate the test set once.
+
+Finally, I plan to compare the corrected original model and corrected dynamic graph model under the same experimental settings to establish whether the additional traffic-conditioned graph provides a reliable improvement.
+
+Thank you.
