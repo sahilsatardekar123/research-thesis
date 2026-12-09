@@ -1,139 +1,948 @@
-Act as my ML research collaborator and Kaggle engineer. Guide me step by step
-through ONE experiment for my M.Tech thesis. Give me runnable Kaggle notebook
-cells, tell me what output to expect, and wait for my output before moving to
-the next stage. I have limited GPU time. Do not start full training immediately.
+# COMPLETE RESEARCH PROJECT CONTEXT – STGFMamba M.Tech THESIS
 
-EXPERIMENT AND SUCCESS CRITERION
+## IMPORTANT: READ AND UNDERSTAND THIS ENTIRE CONTEXT FIRST
 
-Experiment name: STGFMamba-v2-FixedAlpha-CorrectedSpatial-PEMS04-seed11
+Act as my long-term ML research collaborator, Deep Learning Engineer, Research Analyst and Technical Assistant.
 
-Train my fixed-alpha dynamic-graph STGFMamba from scratch after correcting
-one confirmed bug: the spatial Transformer currently attends along the wrong
-tensor axis.
+I am an M.Tech Artificial Intelligence student working on a research project involving STGFMamba for traffic flow forecasting.
 
-My goal is to beat all three PEMS04 TEST results in Table 2 of the STGFMamba
-paper (Information Sciences 752, article 123601):
-  MAE < 18.03, RMSE < 29.50, MAPE < 11.78%.
+I am providing this document so that you understand everything I have worked on so far.
 
-Treat these as success criteria, not promised results. Do not tune on the test
-set, choose different checkpoints for different metrics, or call validation
-numbers test results. If we miss a target, report by how much.
+**This is a research context handover, not a request to immediately prepare a PowerPoint, write a paper, modify code or start training.**
 
-WHAT I HAVE ALREADY DONE
+First, understand and retain the research context. I will give you separate commands for individual tasks later.
 
-- Original local baseline, completed test: MAE 18.34, RMSE 30.03, MAPE 11.95%.
-- My v2 fixed-alpha dynamic graph, completed test: MAE 18.3133, RMSE 29.9829,
-  MAPE 11.9280%. Best validation epoch 83; early stopping at 103.
-- My v3 learnable-alpha experiment has no confirmed final test result.
-  Do NOT use v3 for this run.
-- Both completed results above are historical, pre-correction results.
-  Do not load their weights to initialize this experiment.
+When I ask you to perform a task, use this research history instead of asking me to explain the entire project again.
 
-WHAT MUST STAY UNCHANGED
+Do not invent missing information, experimental results, architectural details or research claims.
 
-Use my STGFMamba-v2-dynamic-graph source, not just the original authors’ repo:
-https://github.com/SYLan2019/STGFMamba/tree/main
+---
 
-In v2, models/dynamic_graph.py builds A_traffic from historical traffic
-(channel 0) and adaptive sensor embeddings. It projects the two inputs, adds
-them, applies GELU and LayerNorm, forms query/key scores, then applies ReLU
-and row-wise softmax. The model mixes two already-normalized graphs:
-  A_final = 0.9 * A_base + 0.1 * A_traffic.
+# 1. MY RESEARCH OVERVIEW
 
-Keep alpha FIXED at 0.1. Do not change graph propagation, GCN, graph filtering,
-Mamba, Fourier processing, branch fusion, or the prediction head. Do not add
-trend features, learnable alpha, or a new loss.
+My research focuses on traffic flow forecasting using deep learning, particularly spatio-temporal modelling and graph-based learning.
 
-THE BUG AND THE ONLY ARCHITECTURAL CHANGE
+My foundation model is:
 
-Inspect the actual imported STGFMamba class, expected in models/models.py.
-In the reviewed v2 source, forward() reshapes its spatial input to [B*T,N,D]
-and passes it directly to nn.TransformerEncoder. But its encoder layer omits
-batch_first, so PyTorch interprets B*T as sequence length. With B=2, T=12,
-N=307, D=128, it attends over 24 sample/time positions instead of 307 sensors.
+**STGFMamba – Spatio-temporal Graph Fourier-enhanced Mamba for Traffic Prediction**
 
-I already tested this on the old checkpoint: changing only a sample’s batch
-partner changed the anchor forecast by up to 60.73 traffic-flow units.
-Switching the axis at runtime removed that dependence in three tested cases.
-This confirms the bug, not an accuracy gain.
+My research objective is to investigate whether introducing an additional traffic-conditioned dynamic graph can improve the spatial representation and forecasting performance of the original STGFMamba architecture.
 
-Show me the exact source diff before applying it. In the NEW working copy
-only, set batch_first=True in the nn.TransformerEncoderLayer constructor.
-Keep the existing [B*T,N,D] reshape and output restoration. Do not also
-transpose the axes or use a runtime attribute mutation as the permanent fix.
-If the uploaded source already differs from this description, stop and show
-me the actual constructor and forward path before changing anything.
+My overall research direction is:
 
-DATA AND EXPERIMENT CONTROLS
+1. Study the original STGFMamba research paper.
+2. Understand and implement the original model.
+3. Establish an experimental baseline.
+4. Design an additional traffic-conditioned dynamic graph.
+5. Integrate the dynamic graph into the original architecture.
+6. Experiment with fixed graph-fusion weights.
+7. Experiment with learnable graph-fusion weights.
+8. Evaluate the models on PEMS04.
+9. Analyse accuracy, model complexity and computational requirements.
+10. Validate the implementation and perform corrected experiments.
 
-- Use the exact PEMS04 file from v2. Expected array: [16992,307,3]; channels
-  are flow, time of day, day of week. Input [B,12,307,3]; target [B,12,307,1].
-- Expected train/validation/test windows: 10181 / 3394 / 3394. Verify counts,
-  feature encoding, split boundaries, scaling, and evaluation against my v2
-  code. Do not silently replace the dataset or “fix” preprocessing in this run.
-  If you find a leakage concern or mismatch, flag it for me before proceeding.
-- Clone dynamic_graph.json into a new config. Keep model="STGFMamba", seed 11,
-  batch size 2, order 1, emb_dim 32, ff_dim 256, e_layers 4, three spatial
-  Transformer layers, four attention heads, dropout 0.1, and 12→12 forecasting.
-- Preserve Adam, initial LR 0.001, weight decay 0.001, MultiStepLR milestones
-  [20,40,60], decay 0.5, Huber loss, validation each epoch, patience 20,
-  and the 300-epoch cap. Preserve the actual v2 checkpoint-selection rule.
-- Verify Fourier k_top and optimizer-step/gradient-accumulation behavior from
-  source, not just JSON. Match v2. Do not switch to the paper’s batch size 16
-  or K=4, add mixed precision, or use multiple GPUs in this comparison.
+My proposed research title is:
 
-GUIDE ME THROUGH THESE FOUR STAGES
+**Traffic Flow Forecasting Using STGFMamba with Traffic-Conditioned Dynamic Graph Learning**
 
-1. Kaggle setup and read-only inspection.
-   Ask me to enable one GPU and attach my two private inputs. Give me cells to
-   print Python, PyTorch, CUDA, GPU name and VRAM, and discover the actual
-   source/data paths. Do not assume a T4, P100, a quota, or an input slug.
-   Use Kaggle’s Python, not my Windows .venv. Inspect run.py, the model,
-   dynamic_graph.json, data handler, experiment handler and result manager.
-   Identify exactly where checkpoints and logs would be written.
+The central research question is:
 
-2. Isolated working copy and pre-flight checks.
-   Put a clean source copy under /kaggle/working/, without old results,
-   checkpoints or .venv. Leave /kaggle/input read-only. Make the data available
-   at the path the loader expects; use a fresh result directory. Show the model
-   and config diffs. Then guide me through:
-   a) Fresh constructor: all three attention layers report batch_first=True.
-   b) Shape check: encoder input/output [24,307,128] at B=2, final prediction
-      [2,12,307,1].
-   c) Batch-partner check in eval mode: compare anchor A in [A,B], a repeat
-      of [A,B], and [A,C]. Use several validation anchors; report mean and
-      max differences for A only. Changed-partner differences should be at
-      numerical-repeat tolerance.
-   d) One complete batch-2 training step using real PEMS04 data and the actual
-      training loss. Check finite predictions, loss and gradients; complete
-      the Adam update; report peak allocated and reserved GPU memory.
-   Use a disposable model for pre-flight. Re-seed and recreate the model,
-   loaders and optimizer before the real run. Stop if a check fails.
+Can an additional traffic-conditioned dynamic graph provide useful spatial information to the original STGFMamba architecture and improve traffic forecasting performance?
 
-3. Time budget and checkpoint safety.
-   Estimate train-plus-validation time from measured throughput; update the
-   estimate after the first full epoch. Compare it with the GPU hours and
-   session limit I see in my Kaggle account. Do not promise it will fit.
-   Show how to persist the latest checkpoint, best checkpoint, optimizer,
-   scheduler, early-stop/resume information, config and log so a session reset
-   does not erase progress. Do not assume /kaggle/working alone is permanent.
-   Verify that a resume targets THIS corrected run only. Do not shorten the
-   config to one epoch if that would trigger the final test and mark it finished.
+Do not claim that this research question has already been conclusively answered.
 
-4. Training and final evaluation, only after I approve.
-   Give the exact notebook command using the new config and correct working
-   directory. Train from scratch, select one best checkpoint using validation,
-   then restore it and evaluate the held-out test set once with the same
-   evaluator as v2. Report best epoch, stopping epoch, validation metrics,
-   test MAE/RMSE/MAPE, runtime and peak memory. Show a table against the
-   pre-correction v2 result and paper Table 2, with signed differences and
-   MAPE differences in percentage points. Leave unknown values blank.
+---
 
-Interpretation: this run tests the corrected fixed-alpha model. Even if it
-beats the paper’s reported numbers, it does not by itself prove that the
-dynamic graph caused the gain. If I later have time for one control, it is
-corrected original STGFMamba without the traffic graph under the same protocol.
+# 2. ORIGINAL RESEARCH PAPER
 
-START NOW WITH STAGE 1 ONLY. Tell me exactly what to attach and give me the
-first Kaggle inspection cell. Wait for me to paste its output. Do not start
-training or download a replacement dataset.
+The research paper I studied is:
+
+**STGFMamba: Spatio-temporal Graph Fourier-enhanced Mamba for Traffic Prediction**
+
+Publication information:
+- Journal: Information Sciences
+- Volume: 752
+- Year: 2026
+- Article number: 123601
+- DOI: 10.1016/j.ins.2026.123601
+
+The paper proposes a spatio-temporal traffic forecasting architecture that combines several components.
+
+### Main architectural components
+
+**1. Adaptive Graph Learning**
+
+Learns relationships between traffic sensors and represents spatial dependencies.
+
+**2. Graph Fourier Processing**
+
+Processes spatial information in the graph domain.
+
+**3. Mamba**
+
+Models temporal dependencies in traffic observations.
+
+**4. Spatial Transformer**
+
+Models interactions between traffic sensor nodes.
+
+**5. Feature Fusion**
+
+Combines learned spatial and temporal representations.
+
+**6. Prediction Head**
+
+Produces future traffic forecasts.
+
+I studied the paper to understand how the different components contribute to traffic prediction and to identify opportunities for additional graph-based spatial modelling.
+
+Important: When explaining the architecture, inspect the actual source code and paper. Do not assume that a simplified diagram shows every internal data flow.
+
+---
+
+# 3. DATASET – PEMS04
+
+I selected the PEMS04 dataset for my experiments.
+
+Dataset information:
+
+| Property | Value |
+|---|---:|
+| Dataset | PEMS04 |
+| Number of sensors | 307 |
+| Number of time steps | 16,992 |
+| Sampling interval | 5 minutes |
+| Number of input features | 3 |
+| Input steps | 12 |
+| Output steps | 12 |
+
+The dataset array has the expected shape:
+
+`(16992, 307, 3)`
+
+The three features are:
+1. Traffic flow.
+2. Time of day.
+3. Day of week.
+
+### Forecasting configuration
+
+The model uses 12 historical time steps to predict the next 12 time steps.
+
+Input tensor:
+
+`[B, 12, 307, 3]`
+
+Output tensor:
+
+`[B, 12, 307, 1]`
+
+Each time step represents five minutes, so the model predicts the next one hour of traffic flow.
+
+### Data split used in my local experiments
+
+| Dataset split | Number of windows |
+|---|---:|
+| Training | 10,181 |
+| Validation | 3,394 |
+| Testing | 3,394 |
+| Total | 16,969 |
+
+The split ratio is 60:20:20.
+
+Random seed: 11.
+
+These are the expected data-loader counts from my existing implementation. If a later task requires verification, inspect the actual loader, window generation, split boundaries and preprocessing. Do not silently change them.
+
+---
+
+# 4. THREE MODEL VERSIONS I HAVE DEVELOPED
+
+I have worked on three main versions of STGFMamba.
+
+They must be understood as separate experiments.
+
+## VERSION 1 – ORIGINAL STGFMAMBA
+
+Project directory:
+
+`STGFMamba-main`
+
+This is my baseline implementation based on the original STGFMamba research paper.
+
+It contains the original architectural components:
+- Adaptive graph learning.
+- Graph Fourier-related operations.
+- Mamba-based temporal processing.
+- Spatial Transformer.
+- Feature fusion.
+- Prediction head.
+
+### Purpose
+
+The purpose of Version 1 was to understand, implement and evaluate the original STGFMamba architecture.
+
+It provides the baseline against which I compare my proposed dynamic graph extension.
+
+### Historical completed results
+
+One completed baseline experiment gave:
+
+**Best validation epoch: 68**
+
+Validation results:
+
+| Metric | Value |
+|---|---:|
+| RMSE | 30.54 |
+| MAE | 18.40 |
+| MAPE | 11.71% |
+
+Test results:
+
+| Metric | Value |
+|---|---:|
+| Test loss | 17.73 |
+| RMSE | 30.03 |
+| MAE | 18.34 |
+| MAPE | 11.95% |
+
+These are historical completed baseline results.
+
+There was another incomplete baseline rerun in November. It reached epoch 50, with an intermediate best validation epoch of 41. Those intermediate results must not be mixed with the completed baseline's test results.
+
+---
+
+## VERSION 2 – FIXED-ALPHA DYNAMIC GRAPH STGFMAMBA
+
+Project directory:
+
+`STGFMamba-v2-dynamic-graph`
+
+This is my first main proposed architectural extension.
+
+### Motivation
+
+The original STGFMamba already learns an adaptive graph representing sensor relationships.
+
+However, I wanted to investigate whether historical traffic conditions could provide additional information about relationships between different sensors.
+
+Therefore, I introduced an additional traffic-conditioned dynamic graph.
+
+### Dynamic graph implementation
+
+File:
+
+`models/dynamic_graph.py`
+
+The graph uses:
+- Historical traffic flow, specifically input channel 0.
+- Adaptive sensor embeddings.
+
+The general processing steps are:
+
+1. Historical traffic flow is projected into a feature representation using a linear layer.
+2. Adaptive sensor embeddings are projected into a compatible representation.
+3. The representations are combined.
+4. GELU activation is applied.
+5. LayerNorm is applied.
+6. Query and key representations are generated.
+7. Sensor similarity scores are calculated using query-key interactions.
+8. ReLU is applied.
+9. Row-wise softmax is applied to obtain the traffic-conditioned adjacency matrix.
+
+Conceptually:
+
+`A_traffic = Softmax(ReLU(QKᵀ / sqrt(d)))`
+
+The actual implementation must be inspected for exact dimensions and scaling details.
+
+### Fixed-alpha graph fusion
+
+I integrated the traffic-conditioned graph with the original adaptive graph.
+
+The fusion equation is:
+
+`A_final = 0.9 * A_base + 0.1 * A_traffic`
+
+Where:
+
+- `A_base` = original adaptive graph.
+- `A_traffic` = traffic-conditioned dynamic graph.
+- Alpha = 0.1.
+
+Both graph matrices are normalized before their fusion in this implementation.
+
+Alpha is fixed, not trainable.
+
+The graph propagation implementation was extended to support a dynamic adjacency representation with shape:
+
+`[B, T, N, N]`
+
+The original STGFMamba components were otherwise intended to remain unchanged.
+
+### Purpose of Version 2
+
+The purpose was to investigate the contribution of an additional traffic-conditioned graph while retaining the original adaptive graph.
+
+---
+
+# 5. VERSION 2 – EXPERIMENTAL CONFIGURATION
+
+The current historical Version 2 settings are:
+
+| Parameter | Value |
+|---|---:|
+| Model | STGFMamba |
+| Dataset | PEMS04 |
+| Seed | 11 |
+| Batch size | 2 |
+| Embedding dimension | 32 |
+| Feed-forward dimension | 256 |
+| Number of layers | 3 |
+| Encoder layers (`e_layers`) | 4 |
+| Dropout | 0.1 |
+| Graph order | 1 |
+| Input steps | 12 |
+| Output steps | 12 |
+| Learning rate | 0.001 |
+| Weight decay | 0.001 |
+| Optimizer | Adam |
+| Loss function | Huber loss |
+| Epoch limit | 300 |
+| Early stopping patience | 20 |
+| LR decay | 0.5 |
+| LR milestones | 20, 40, 60 |
+| Validation frequency | Every epoch |
+
+The model's spatial Transformer was configured with three layers and four attention heads.
+
+Important: The current experimental configuration must be distinguished from the paper configuration. Do not automatically claim that my configuration is identical to the paper.
+
+Verify implementation details such as Fourier `k_top`, optimizer steps, gradient accumulation, scheduler stepping and checkpoint selection from the actual source before making detailed statements.
+
+---
+
+# 6. VERSION 2 – HISTORICAL EXPERIMENTAL RESULTS
+
+Version 2 training was completed before the Transformer correction described later.
+
+### Training information
+
+- Best validation epoch: 83.
+- Early stopping epoch: 103.
+- Early stopping patience: 20.
+- The best checkpoint from epoch 83 was restored for test evaluation.
+
+Best validation metrics:
+
+| Metric | Value |
+|---|---:|
+| Validation loss | 17.74 |
+| Validation RMSE | 30.46 |
+| Validation MAE | 18.39 |
+| Validation MAPE | 11.72% |
+
+### Historical test results
+
+The final test evaluator reported:
+
+| Metric | Value |
+|---|---:|
+| Test loss | 17.7040 |
+| Test RMSE | 29.9829 |
+| Test MAE | 18.3133 |
+| Test MAPE | 11.9280% |
+
+Maximum recorded GPU memory: approximately 1.8926 GiB.
+
+### Historical comparison with the original baseline
+
+| Metric | Original baseline | Version 2 | Difference |
+|---|---:|---:|---:|
+| MAE | 18.34 | 18.3133 | -0.0267 |
+| RMSE | 30.03 | 29.9829 | -0.0471 |
+| MAPE | 11.95% | 11.9280% | -0.022 percentage points |
+
+Lower is better.
+
+Interpretation:
+
+Version 2 showed a small numerical improvement over the historical original baseline on the three test metrics.
+
+However:
+- The improvements are small.
+- Version 2 did not beat the paper's reported PEMS04 results.
+- The Transformer implementation issue was subsequently discovered.
+- These results are historical and pre-correction.
+
+Do not claim that the traffic-conditioned graph has conclusively improved forecasting accuracy.
+
+---
+
+# 7. VERSION 3 – LEARNABLE-ALPHA DYNAMIC GRAPH STGFMAMBA
+
+Project directory:
+
+`STGFMamba-v3-LearnableAlpha`
+
+Version 3 builds on Version 2.
+
+The key difference is that the graph-fusion coefficient is now trainable.
+
+### Motivation
+
+In Version 2, the fusion coefficient is manually set to 0.1.
+
+In Version 3, I wanted the model to learn the contribution of the traffic-conditioned graph automatically.
+
+### Learnable alpha formulation
+
+A trainable scalar parameter is introduced:
+
+`alpha_logit`
+
+Alpha is calculated using sigmoid:
+
+`alpha = sigmoid(alpha_logit)`
+
+The final graph is:
+
+`A_final = (1 - alpha) * A_base + alpha * A_traffic`
+
+Initial alpha:
+
+`0.1`
+
+Only one additional trainable parameter is intended compared with Version 2.
+
+### Version 3 pre-flight tests
+
+The following checks were performed:
+
+- Dynamic adjacency shape: `[2, 12, 307, 307]`.
+- Adjacency values were finite.
+- Initial alpha was 0.1.
+- Alpha gradient was finite.
+- A real-data batch-2 training step worked.
+- Output prediction shape: `[2, 12, 307, 1]`.
+- Smoke-test loss: approximately 0.30993319.
+- Alpha changed from approximately 0.100000 to 0.10009002 after one optimizer update.
+- Peak GPU memory was approximately 1.73 GB during that smoke test.
+- Checkpoint save and strict reload were tested successfully.
+- An example restored alpha was approximately 0.22270013.
+
+These are implementation smoke-test results, not full-training test results.
+
+### Version 3 partial training history
+
+The latest confirmed log information:
+
+- Epoch 50 completed.
+- Epoch 51 was approximately 98% complete in the latest log shared.
+- Best validation epoch: 43.
+
+Best validation results:
+
+| Metric | Value |
+|---|---:|
+| Validation loss | 17.88 |
+| Validation RMSE | 30.66 |
+| Validation MAE | 18.57 |
+| Validation MAPE | 11.83% |
+
+Validation metrics at epoch 50:
+
+| Metric | Value |
+|---|---:|
+| Validation loss | 18.45 |
+| RMSE | 31.31 |
+| MAE | 19.13 |
+| MAPE | 12.18% |
+
+Maximum recorded GPU memory: approximately 2.0957 GiB.
+
+There is no confirmed final Version 3 test result or final learned alpha value.
+
+Do not present Version 3 as a completed experiment or claim that it outperforms Version 2.
+
+---
+
+# 8. MODEL PARAMETERS AND COMPUTATIONAL ANALYSIS
+
+I also performed model complexity analysis.
+
+### Parameter counts
+
+| Model | Parameters |
+|---|---:|
+| Original STGFMamba | 939,381 |
+| Version 2 Fixed Alpha | 942,677 |
+| Version 3 Learnable Alpha | 942,678 |
+
+### Profiler-reported computational estimates
+
+| Model | GFLOPs |
+|---|---:|
+| Original | 8.910628 |
+| Version 2 | 9.009393 |
+| Version 3 | 9.007131 |
+
+Measurement conditions:
+- Input shape: `[1, 12, 307, 3]`.
+- Batch size: 1.
+- CUDA.
+- PyTorch profiler with `with_flops=True`.
+
+Important limitation:
+
+Certain operations, including FFT and selective-scan-related operations, might not be fully counted by the profiler.
+
+Therefore, these should be called profiler-reported estimates, not guaranteed complete GFLOPs.
+
+The paper does not report a directly comparable numerical total GFLOPs result.
+
+Do not claim that my profiler results are directly comparable with a numerical complexity value from the paper.
+
+---
+
+# 9. ORIGINAL PAPER RESULTS AND MY RESEARCH TARGET
+
+The original paper reports the following STGFMamba PEMS04 Table 2 results:
+
+| Metric | Paper result |
+|---|---:|
+| MAE | 18.03 |
+| RMSE | 29.50 |
+| MAPE | 11.78% |
+
+These are the performance targets I am investigating.
+
+My success criteria for the corrected fixed-alpha experiment are:
+
+- MAE less than 18.03.
+- RMSE less than 29.50.
+- MAPE less than 11.78%.
+
+These are targets, not achieved results.
+
+If a future corrected experiment fails to meet a target, report the numerical difference honestly.
+
+Never tune the model using held-out test metrics.
+
+Use validation to select one checkpoint and evaluate that checkpoint on the test set once.
+
+---
+
+# 10. CRITICAL FINDING: TRANSFORMER SPATIAL ATTENTION AXIS ISSUE
+
+This is one of the most important discoveries during my research.
+
+During detailed model-code investigation, I discovered that the spatial Transformer was receiving an input tensor whose dimensions were interpreted incorrectly.
+
+### Original code behaviour
+
+The source constructed the Transformer encoder layer without explicitly setting:
+
+`batch_first=True`
+
+PyTorch therefore used:
+
+`batch_first=False`
+
+The spatial input was reshaped in the forward pass as:
+
+`[B*T, N, D]`
+
+For my current configuration:
+
+`[24, 307, 128]`
+
+However, with `batch_first=False`, PyTorch interprets the tensor as:
+
+`[sequence_length, batch_size, embedding_dimension]`
+
+Therefore:
+- 24 was interpreted as sequence length.
+- 307 was interpreted as batch size.
+- 128 was interpreted as embedding dimension.
+
+This is not the intended spatial attention interpretation.
+
+The intended interpretation is:
+
+- Batch dimension: B*T = 24.
+- Sequence dimension: N = 307 sensors.
+- Feature dimension: D = 128.
+
+The Transformer should attend across the sensor nodes independently for every sample and time step.
+
+### Batch-partner diagnostic
+
+I created the file:
+
+`check_transformer_batch_dependence.py`
+
+I tested whether changing another sample in the same batch changes an anchor sample's output.
+
+Old implementation (`batch_first=False`):
+
+| Anchor | Original partner | Alternative partner | Mean output difference | Maximum output difference |
+|---|---:|---:|---:|---:|
+| 0 | 1 | 1000 | 2.1879341602 | 22.9793701172 |
+| 100 | 101 | 1100 | 2.6865897179 | 60.7263793945 |
+| 1000 | 1001 | 2000 | 1.3613363504 | 13.3018793945 |
+
+Repeating the same batch produced zero differences.
+
+Changing the partner produced substantial output differences in these three tests.
+
+This demonstrated unintended cross-sample dependence for the tested cases.
+
+### Corrected diagnostic
+
+For diagnostic testing only, I temporarily changed the attention module's `batch_first` setting at runtime.
+
+This was not a permanent source-code modification.
+
+Results:
+
+| Anchor | Changed-partner mean difference | Changed-partner max difference |
+|---|---:|---:|
+| 0 | 0.0000000000 | 0.0000000000 |
+| 100 | 0.0000000000 | 0.0000000000 |
+| 1000 | 0.0000000000 | 0.0000000000 |
+
+Same-batch repeat differences also remained zero.
+
+This confirms that the diagnostic dependence disappeared in the tested cases after changing the attention interpretation.
+
+No model weights were changed during this diagnostic.
+
+### Permanent correction
+
+The approved permanent correction is to add:
+
+`batch_first=True`
+
+directly inside the `nn.TransformerEncoderLayer` constructor.
+
+The forward-pass reshape remains:
+
+`[B*T, N, D]`
+
+Do not transpose the input as an additional correction.
+
+Do not use runtime attribute mutation as the permanent fix.
+
+### Scientific importance
+
+The previous model experiments were performed with the incorrect Transformer interpretation.
+
+Therefore, the old results must be treated as historical pre-correction results.
+
+They cannot establish the final corrected model performance.
+
+This is an implementation issue discovered and diagnostically verified, not an accuracy improvement.
+
+---
+
+# 11. CURRENT RESEARCH WORK – CORRECTED VERSION 2
+
+My next planned experiment is:
+
+`STGFMamba-v2-FixedAlpha-CorrectedSpatial-PEMS04-seed11`
+
+The objective is to train the fixed-alpha dynamic graph model from scratch with the corrected spatial Transformer implementation.
+
+### Only approved architectural correction
+
+Add:
+
+`batch_first=True`
+
+to the Transformer encoder layer constructor.
+
+Everything else must remain unchanged.
+
+Preserve:
+- Original adaptive graph.
+- Traffic-conditioned dynamic graph.
+- Fixed alpha = 0.1.
+- Existing graph propagation.
+- GCN.
+- Graph filtering.
+- Fourier processing.
+- Mamba components.
+- Branch fusion.
+- Prediction head.
+- Huber loss.
+- Adam optimizer.
+- Data preprocessing and loader.
+- Input and output lengths.
+- Existing training protocol.
+- Existing checkpoint selection procedure.
+
+Do not introduce:
+- Learnable alpha.
+- Trend features.
+- New losses.
+- Mixed precision.
+- Additional GPUs.
+- Unapproved architecture changes.
+
+Train from scratch using fresh checkpoints and result directories.
+
+Do not load old pre-correction weights to initialize this experiment.
+
+### Required pre-flight validation
+
+Before full training, check:
+
+1. Fresh model construction.
+2. All three intended spatial Transformer layers report `batch_first=True`.
+3. Transformer input and output shapes are `[24, 307, 128]` with B=2 and T=12.
+4. Final prediction shape is `[2, 12, 307, 1]`.
+5. Batch-partner independence for several validation anchors.
+6. Finite predictions.
+7. Finite actual training loss.
+8. Finite model gradients.
+9. A completed Adam optimizer update.
+10. Peak allocated and reserved GPU memory.
+
+Use a disposable model for the smoke tests. Reseed and create a new model, data loader and optimizer before actual training.
+
+Do not begin full training immediately after launching a Kaggle notebook.
+
+---
+
+# 12. KAGGLE GPU ENVIRONMENT
+
+I am moving the corrected experiment to Kaggle because my laptop has limited GPU memory.
+
+### My local laptop environment
+
+- Laptop: ASUS TUF Gaming A15 FA506NC.
+- GPU: NVIDIA RTX 3050 Laptop GPU.
+- GPU memory: 4 GB.
+- Python environment used locally: Python 3.11.9.
+- PyTorch: 2.1.0+cu118.
+
+Local project directories:
+
+Original:
+
+`C:\Users\sahil\OneDrive\Desktop\thesis work\STGFMamba-main`
+
+Version 2:
+
+`C:\Users\sahil\OneDrive\Desktop\thesis work\STGFMamba-v2-dynamic-graph`
+
+Version 3:
+
+`C:\Users\sahil\OneDrive\Desktop\thesis work\STGFMamba-v3-LearnableAlpha`
+
+Explicit local Python interpreter:
+
+`C:\Users\sahil\OneDrive\Desktop\thesis work\STGFMamba-main\.venv\Scripts\python.exe`
+
+The local environment should not be confused with the Kaggle Python environment.
+
+### Kaggle setup status
+
+I have begun setting up Kaggle notebooks.
+
+The visible accelerator options included:
+- None.
+- GPU T4 x2.
+- TPU V5e-8.
+
+The intended approach is to expose only the first GPU as `cuda:0`, even when Kaggle allocates T4 x2.
+
+The exact assigned GPU, VRAM and Kaggle environment must be verified inside the notebook.
+
+I plan to attach two private inputs:
+1. A clean ZIP containing my exact Version 2 source.
+2. The exact existing PEMS04 dataset.
+
+I have not yet provided a completed Kaggle environment inspection output in the current research context.
+
+Therefore, do not assume that the source and data are successfully mounted or that Kaggle training is ready.
+
+### Planned Kaggle workflow
+
+1. Enable a single visible GPU device.
+2. Attach the two private inputs.
+3. Inspect Python, PyTorch, CUDA, GPU name and VRAM.
+4. Discover actual source and data paths.
+5. Inspect the original Version 2 source without changing it.
+6. Verify the actual model, data loader, configuration, training handler and result manager.
+7. Create a clean working copy under `/kaggle/working/`.
+8. Preserve `/kaggle/input/` as read-only.
+9. Apply only the approved Transformer correction.
+10. Show the source diff.
+11. Run pre-flight validation.
+12. Estimate training runtime and check the Kaggle session budget.
+13. Train only after explicit approval.
+14. Persist checkpoints, optimizer and scheduler state, early-stopping information, configuration and logs.
+15. Restore one best validation checkpoint.
+16. Evaluate the test set once.
+
+Do not claim the corrected Kaggle training has started or completed unless actual logs establish it.
+
+---
+
+# 13. RESEARCH FAIRNESS AND EXPERIMENTAL CONTROL
+
+I am trying to conduct a scientifically fair comparison.
+
+For corrected experiments, the following should stay consistent:
+
+- Dataset.
+- Train/validation/test split.
+- Seed.
+- Preprocessing and scaling.
+- Forecasting windows.
+- Input and output lengths.
+- Optimizer.
+- Initial learning rate.
+- Weight decay.
+- Scheduler.
+- Batch size.
+- Loss function.
+- Early-stopping logic.
+- Checkpoint selection.
+- Evaluation methodology.
+
+Use separate result directories and checkpoints for every experiment.
+
+Do not overwrite the historical results.
+
+Do not use old pre-correction checkpoints in the corrected training run.
+
+Do not tune test metrics.
+
+Do not present validation metrics as test metrics.
+
+Do not select different checkpoints for different test metrics.
+
+For the corrected experiment, one checkpoint must be selected using validation performance, restored and evaluated on the test set once.
+
+A future corrected original STGFMamba baseline without the traffic-conditioned graph would be a useful control under the same protocol. This is future work, not a completed experiment.
+
+---
+
+# 14. CURRENT STATUS OF THE RESEARCH
+
+The status should always be represented accurately.
+
+| Activity | Status |
+|---|---|
+| Study of original STGFMamba paper | Completed |
+| PEMS04 data preparation for local experiments | Completed historically; revalidation planned |
+| Original STGFMamba implementation | Implemented |
+| Historical original baseline training and test | Completed |
+| Version 2 fixed-alpha dynamic graph implementation | Implemented |
+| Historical Version 2 training and test | Completed |
+| Version 3 learnable-alpha implementation | Implemented |
+| Version 3 smoke tests | Completed |
+| Version 3 full training | Partially completed; final outcome unconfirmed |
+| Parameter count analysis | Completed historically |
+| Profiler-based complexity estimates | Completed historically |
+| Transformer axis issue discovery | Completed |
+| Batch-partner diagnostic | Completed |
+| Permanent Transformer source correction | Pending in the actual project |
+| Corrected Version 2 Kaggle pre-flight | Pending |
+| Corrected Version 2 full training | Pending |
+| Corrected test evaluation | Pending |
+| Corrected original baseline control | Future work |
+
+---
+
+# 15. IMPORTANT INTERPRETATION OF MY RESEARCH
+
+Understand these points before responding to my future requests.
+
+### What has actually been achieved
+
+- I studied the original STGFMamba model.
+- I implemented and evaluated a historical baseline.
+- I introduced a traffic-conditioned dynamic graph.
+- I developed fixed-alpha graph fusion.
+- I developed learnable-alpha graph fusion.
+- I conducted preliminary experiments on PEMS04.
+- I measured model parameters and profiler-reported computational estimates.
+- I investigated an important Transformer implementation issue.
+- I performed a batch-partner diagnostic that confirmed the issue in the tested cases.
+- I have planned a corrected controlled training experiment.
+
+### What has not yet been established
+
+- The final performance of the corrected fixed-alpha model.
+- Whether Version 2 reliably improves the corrected original architecture.
+- Whether the learnable-alpha version improves forecasting accuracy.
+- Whether the proposed dynamic graph can outperform the original paper under a fair corrected protocol.
+- Whether the corrected experiment will achieve all three paper performance targets.
+
+Do not confuse a research hypothesis with an experimental conclusion.
+
+Do not use words such as "proven improvement", "state of the art", "outperforms the paper" or "achieved the target" unless actual corrected results support them.
+
+---
+
+# 16. HOW YOU SHOULD HELP ME FROM NOW ON
+
+I will give you separate commands for different research tasks.
+
+For example:
+- Prepare a PowerPoint.
+- Explain the dynamic graph architecture.
+- Explain the complete STGFMamba architecture.
+- Analyse my experiment logs.
+- Create result tables.
+- Explain the Transformer issue.
+- Prepare thesis chapter content.
+- Prepare research methodology.
+- Prepare a literature review.
+- Prepare viva questions.
+- Continue the Kaggle experiment.
+- Compare my results with the research paper.
+- Prepare diagrams and mathematical equations.
+
+When I give an individual command:
+
+1. Use this research context.
+2. Inspect actual project files and logs whenever the task requires code or experimental verification.
+3. Distinguish confirmed facts from assumptions.
+4. Preserve the model versions and experiment identities.
+5. Never invent numerical results.
+6. Explain concepts step by step.
+7. Provide practical, technically correct guidance.
+8. Keep research comparisons scientifically fair.
+9. Do not modify source code or start training unless I explicitly ask.
+10. Do not prepare additional deliverables unless my individual command requests them.
+
+When files are available, prioritize actual source code, logs, configurations and the original paper over assumptions.
+
+If a specific detail cannot be verified, explicitly identify it as unverified.
+
+---
+
+# FINAL ACKNOWLEDGEMENT
+
+First, read and understand the complete research context.
+
+Then respond with:
+
+1. A concise summary of my research objective.
+2. The differences between Version 1, Version 2 and Version 3.
+3. The historical results currently available.
+4. The Transformer issue discovered.
+5. What is currently completed and what remains pending.
+6. Any important research details that need source verification.
+
+**Do not prepare a PowerPoint, write a paper, edit source code or launch training yet.**
+
+Wait for my next individual instruction.
+
+This context should be your reference for future work on my STGFMamba M.Tech thesis research.
